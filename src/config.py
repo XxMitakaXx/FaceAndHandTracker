@@ -50,6 +50,7 @@ class GestureConfig:
     pinch_distance_ratio: float = 0.35
     pinch_min_index_reach: float = 0.55
     thumb_vertical_ratio: float = 0.8
+    victory_vertical_ratio: float = 0.8
     stability_window: int = 5
     stability_min_votes: int = 3
 

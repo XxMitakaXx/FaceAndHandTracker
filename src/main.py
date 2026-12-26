@@ -197,6 +197,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                                     pinch_distance_ratio=gesture_cfg.pinch_distance_ratio,
                                     pinch_min_index_reach=gesture_cfg.pinch_min_index_reach,
                                     thumb_vertical_ratio=gesture_cfg.thumb_vertical_ratio,
+                                    victory_vertical_ratio=gesture_cfg.victory_vertical_ratio,
                                 )
                                 gesture_name = gesture_stabilizer.update(track.track_id, raw_gesture)
 

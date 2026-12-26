@@ -14,6 +14,7 @@ THUMB_TIP_INDEX = 4
 INDEX_MCP_INDEX = 5
 INDEX_TIP_INDEX = 8
 MIDDLE_MCP_INDEX = 9
+MIDDLE_TIP_INDEX = 12
 PINKY_MCP_INDEX = 17
 
 FINGERTIP_INDICES: tuple[int, ...] = (4, 8, 12, 16, 20)
@@ -90,6 +91,7 @@ def classify_gesture(
     pinch_distance_ratio: float = 0.35,
     pinch_min_index_reach: float = 0.55,
     thumb_vertical_ratio: float = 0.8,
+    victory_vertical_ratio: float = 0.8,
 ) -> str | None:
     """Разпознава основен жест от 21 точки. Връща име на жеста или None."""
     if len(landmarks) < 21:
@@ -124,7 +126,22 @@ def classify_gesture(
             return "Thumbs Up" if dy < 0 else "Thumbs Down"
         return None
     if index and middle and not any((thumb, ring, pinky)):
-        return "Victory"
+        index_mcp = landmarks[INDEX_MCP_INDEX]
+        index_tip = landmarks[INDEX_TIP_INDEX]
+        middle_mcp = landmarks[MIDDLE_MCP_INDEX]
+        middle_tip = landmarks[MIDDLE_TIP_INDEX]
+
+        base_x = (index_mcp[0] + middle_mcp[0]) * 0.5
+        base_y = (index_mcp[1] + middle_mcp[1]) * 0.5
+        tip_x = (index_tip[0] + middle_tip[0]) * 0.5
+        tip_y = (index_tip[1] + middle_tip[1]) * 0.5
+
+        dx = abs(tip_x - base_x)
+        dy = tip_y - base_y
+        both_above = index_tip[1] < index_mcp[1] and middle_tip[1] < middle_mcp[1]
+        if both_above and abs(dy) > dx * victory_vertical_ratio:
+            return "Victory"
+        return None
     if index and not any((thumb, middle, ring, pinky)):
         return "Pointing"
 
