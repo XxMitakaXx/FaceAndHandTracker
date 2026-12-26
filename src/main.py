@@ -3,6 +3,7 @@ import cv2
 from src.camera import CameraStream
 from src.config import AppConfig, DEFAULT_CONFIG, TrackerConfig
 from src.detectors import VisionDetectors
+from src.gestures import count_extended_fingers, draw_hand_skeleton
 from src.tracker import BoxTracker, Detection, TrackedObject, box_overlap_ratio
 
 
@@ -46,8 +47,9 @@ def draw_labeled_box(
     frame_w: int,
     frame_h: int,
     color: tuple[int, int, int],
+    finger_count: int | None = None,
 ) -> None:
-    """Рисува цветна рамка и етикет с ID и процент увереност."""
+    """Рисува цветна рамка и етикет с ID, брой пръсти (по желание) и увереност."""
     x1 = max(0, int(round(track.bbox[0])))
     y1 = max(0, int(round(track.bbox[1])))
     x2 = min(frame_w - 1, int(round(track.bbox[2])))
@@ -55,8 +57,9 @@ def draw_labeled_box(
 
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
+    fingers_text = f" ({finger_count}/5)" if finger_count is not None else ""
     score_text = f" {track.score * 100:.0f}%" if track.score > 0 else ""
-    label = f"{track.label} #{track.track_id}{score_text}"
+    label = f"{track.label} #{track.track_id}{fingers_text}{score_text}"
     label_y = y1 - 10 if y1 - 10 > 20 else y1 + 22
 
     cv2.putText(frame, label, (x1, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2, cv2.LINE_AA)
@@ -67,32 +70,42 @@ def draw_hud(
     fps: float,
     show_faces: bool,
     show_hands: bool,
+    show_skeleton: bool,
     use_smoothing: bool,
+    total_fingers: int | None,
     fg_color: tuple[int, int, int],
     shadow_color: tuple[int, int, int],
 ) -> None:
-    """Показва FPS и активните превключватели в горния ляв ъгъл."""
-    status = (
-        f"FPS: {fps:4.1f} | "
-        f"Faces [f]: {'ON' if show_faces else 'OFF'} | "
-        f"Hands [h]: {'ON' if show_hands else 'OFF'} | "
-        f"Adaptive EMA [s]: {'ON' if use_smoothing else 'OFF'}"
+    """Показва FPS, общия брой пръсти и превключвателите на два компактни реда."""
+    line1 = f"FPS: {fps:4.1f}"
+    if total_fingers is not None:
+        line1 += f" | Fingers: {total_fingers}"
+
+    line2 = (
+        f"[f]Faces:{'ON' if show_faces else 'OFF'}  "
+        f"[h]Hands:{'ON' if show_hands else 'OFF'}  "
+        f"[l]Skel:{'ON' if show_skeleton else 'OFF'}  "
+        f"[s]EMA:{'ON' if use_smoothing else 'OFF'}"
     )
-    pos = (12, 28)
-    cv2.putText(frame, status, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, shadow_color, 4, cv2.LINE_AA)
-    cv2.putText(frame, status, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, fg_color, 1, cv2.LINE_AA)
+
+    for text, pos in ((line1, (12, 26)), (line2, (12, 50))):
+        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, shadow_color, 4, cv2.LINE_AA)
+        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, fg_color, 1, cv2.LINE_AA)
 
 
 def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     face_tracker = build_tracker(config.face_tracker)
     hand_tracker = build_tracker(config.hand_tracker)
 
-    show_faces = config.display.show_faces
-    show_hands = config.display.show_hands
-    use_smoothing = config.display.use_smoothing
     det_cfg = config.detector
     conflict_cfg = config.conflict_filter
     disp_cfg = config.display
+    gesture_cfg = config.gesture
+
+    show_faces = disp_cfg.show_faces
+    show_hands = disp_cfg.show_hands
+    show_skeleton = disp_cfg.show_skeleton
+    use_smoothing = disp_cfg.use_smoothing
 
     with (
         CameraStream(camera_index=config.camera.index, mirror=config.camera.mirror) as camera,
@@ -110,7 +123,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     ):
         print(
             f"Камерата е активна: {camera.width}x{camera.height}\n"
-            "Клавиши: [f] лица | [h] ръце | [s] адаптивно изглаждане | [q] / [Esc] изход"
+            "Клавиши: [f] лица | [h] ръце | [l] скелет | [s] изглаждане | [q] / [Esc] изход"
         )
 
         try:
@@ -137,16 +150,48 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     for track in face_tracker.update(face_dets, use_smoothing=use_smoothing):
                         draw_labeled_box(frame, track, frame_w, frame_h, disp_cfg.box_color)
 
+                total_fingers: int | None = None
                 if show_hands:
+                    total_fingers = 0 if disp_cfg.show_finger_count else None
                     for track in hand_tracker.update(hand_dets, use_smoothing=use_smoothing):
-                        draw_labeled_box(frame, track, frame_w, frame_h, disp_cfg.box_color)
+                        finger_count: int | None = None
+                        if track.landmarks is not None:
+                            if show_skeleton:
+                                draw_hand_skeleton(
+                                    frame,
+                                    track.landmarks,
+                                    line_color=disp_cfg.skeleton_line_color,
+                                    joint_color=disp_cfg.joint_color,
+                                    tip_color=disp_cfg.tip_color,
+                                    connection_thickness=disp_cfg.connection_thickness,
+                                    joint_radius=disp_cfg.joint_radius,
+                                    tip_radius=disp_cfg.tip_radius,
+                                )
+                            if disp_cfg.show_finger_count:
+                                finger_count = count_extended_fingers(
+                                    track.landmarks,
+                                    thumb_extend_ratio=gesture_cfg.thumb_extend_ratio,
+                                    finger_extend_ratio=gesture_cfg.finger_extend_ratio,
+                                )
+                                total_fingers += finger_count
+
+                        draw_labeled_box(
+                            frame,
+                            track,
+                            frame_w,
+                            frame_h,
+                            disp_cfg.box_color,
+                            finger_count=finger_count,
+                        )
 
                 draw_hud(
                     frame,
                     camera.fps,
                     show_faces,
                     show_hands,
+                    show_skeleton,
                     use_smoothing,
+                    total_fingers=total_fingers,
                     fg_color=disp_cfg.box_color,
                     shadow_color=disp_cfg.hud_shadow_color,
                 )
@@ -159,6 +204,8 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     show_faces = not show_faces
                 elif key in (ord("h"), ord("H")):
                     show_hands = not show_hands
+                elif key in (ord("l"), ord("L")):
+                    show_skeleton = not show_skeleton
                 elif key in (ord("s"), ord("S")):
                     use_smoothing = not use_smoothing
         finally:

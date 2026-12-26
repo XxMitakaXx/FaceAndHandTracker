@@ -44,12 +44,26 @@ class ConflictFilterConfig:
 
 
 @dataclass(frozen=True)
+class GestureConfig:
+    thumb_extend_ratio: float = 1.12
+    finger_extend_ratio: float = 1.12
+
+
+@dataclass(frozen=True)
 class DisplayConfig:
     window_title: str = "Face & Hand Tracker"
-    box_color: tuple[int, int, int] = (0, 255, 0)       # BGR: чисто зелено
-    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)  # BGR: черно
+    box_color: tuple[int, int, int] = (0, 255, 0)            # BGR: чисто зелено
+    skeleton_line_color: tuple[int, int, int] = (0, 255, 0)  # BGR: зелени връзки
+    joint_color: tuple[int, int, int] = (255, 255, 255)      # BGR: бели стави
+    tip_color: tuple[int, int, int] = (0, 255, 255)          # BGR: жълти върхове
+    joint_radius: int = 3
+    tip_radius: int = 5
+    connection_thickness: int = 2
+    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)       # BGR: черно
     show_faces: bool = True
     show_hands: bool = True
+    show_skeleton: bool = True
+    show_finger_count: bool = True
     use_smoothing: bool = True
 
 
@@ -82,6 +96,7 @@ class AppConfig:
         )
     )
     conflict_filter: ConflictFilterConfig = field(default_factory=ConflictFilterConfig)
+    gesture: GestureConfig = field(default_factory=GestureConfig)
     display: DisplayConfig = field(default_factory=DisplayConfig)
 
 

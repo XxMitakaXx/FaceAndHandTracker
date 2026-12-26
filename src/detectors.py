@@ -103,8 +103,9 @@ class VisionDetectors:
         if detect_hands:
             hand_result = self._hand_landmarker.detect_for_video(mp_image, timestamp_ms)
             for idx, hand_landmarks in enumerate(hand_result.hand_landmarks):
-                xs = [lm.x * frame_w for lm in hand_landmarks]
-                ys = [lm.y * frame_h for lm in hand_landmarks]
+                points = [(lm.x * frame_w, lm.y * frame_h) for lm in hand_landmarks]
+                xs = [p[0] for p in points]
+                ys = [p[1] for p in points]
 
                 x1 = float(max(0, min(xs) - self.hand_padding))
                 y1 = float(max(0, min(ys) - self.hand_padding))
@@ -121,7 +122,9 @@ class VisionDetectors:
                     label = "Hand"
                     score = 0.0
 
-                hand_detections.append(Detection(bbox=(x1, y1, x2, y2), label=label, score=score))
+                hand_detections.append(
+                    Detection(bbox=(x1, y1, x2, y2), label=label, score=score, landmarks=points)
+                )
 
         return face_detections, hand_detections
 

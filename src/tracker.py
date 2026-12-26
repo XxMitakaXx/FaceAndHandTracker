@@ -4,13 +4,14 @@ import math
 
 BBox = tuple[float, float, float, float]  # (x1, y1, x2, y2)
 
+Point2D = tuple[float, float]
 
 @dataclass
 class Detection:
     bbox: BBox
     label: str
     score: float
-
+    landmarks: list[Point2D] | None = None
 
 @dataclass
 class TrackedObject:
@@ -18,6 +19,7 @@ class TrackedObject:
     bbox: BBox
     label: str
     score: float
+    landmarks: list[Point2D] | None = None
     hits: int = 1
     missed: int = 0
 
@@ -154,6 +156,18 @@ class BoxTracker:
             )
             track.label = det.label
             track.score = det.score
+            if det.landmarks is not None:
+                if (
+                        use_smoothing
+                        and track.landmarks is not None
+                        and len(track.landmarks) == len(det.landmarks)
+                ):
+                    track.landmarks = [
+                        (a * nx + b * ox, a * ny + b * oy)
+                        for (ox, oy), (nx, ny) in zip(track.landmarks, det.landmarks)
+                    ]
+                else:
+                    track.landmarks = det.landmarks
             track.hits += 1
             track.missed = 0
 
