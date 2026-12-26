@@ -4,6 +4,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"
+CAPTURES_DIR = PROJECT_ROOT / "captures"
 
 
 @dataclass(frozen=True)
@@ -58,20 +59,35 @@ class GestureConfig:
 
 
 @dataclass(frozen=True)
+class CaptureConfig:
+    output_dir: Path = CAPTURES_DIR
+    trigger_gesture: str = "Victory"
+    hold_seconds: float = 1.5
+    cooldown_seconds: float = 2.5
+    grace_seconds: float = 0.25
+    flash_seconds: float = 0.25
+    toast_seconds: float = 2.0
+    save_clean_frame: bool = True
+    file_extension: str = ".png"
+    auto_capture_enabled: bool = True
+
+
+@dataclass(frozen=True)
 class DisplayConfig:
     window_title: str = "Face & Hand Tracker"
-    box_color: tuple[int, int, int] = (0, 255, 0)         # BGR: зелено (лица / резервен цвят)
-    left_hand_color: tuple[int, int, int] = (255, 210, 0) # BGR: циан (лява ръка)
-    right_hand_color: tuple[int, int, int] = (0, 128, 255)# BGR: оранжево (дясна ръка)
-    joint_color: tuple[int, int, int] = (255, 255, 255)   # BGR: бели стави
-    tip_color: tuple[int, int, int] = (0, 255, 255)       # BGR: жълти върхове
-    pinch_color: tuple[int, int, int] = (255, 0, 255)     # BGR: магента при Pinch
-    muted_color: tuple[int, int, int] = (110, 110, 110)   # BGR: сиво (притъмнен метър при Fist)
-    label_text_color: tuple[int, int, int] = (0, 0, 0)    # BGR: черен текст върху цветен етикет
+    box_color: tuple[int, int, int] = (0, 255, 0)            # BGR: зелено (лица / резервен цвят)
+    left_hand_color: tuple[int, int, int] = (255, 210, 0)    # BGR: циан (лява ръка)
+    right_hand_color: tuple[int, int, int] = (0, 128, 255)   # BGR: оранжево (дясна ръка)
+    joint_color: tuple[int, int, int] = (255, 255, 255)      # BGR: бели стави
+    tip_color: tuple[int, int, int] = (0, 255, 255)          # BGR: жълти върхове
+    pinch_color: tuple[int, int, int] = (255, 0, 255)        # BGR: магента при Pinch
+    capture_accent_color: tuple[int, int, int] = (180, 255, 0)  # BGR: ментово зелено (Auto Capture)
+    muted_color: tuple[int, int, int] = (110, 110, 110)      # BGR: сиво (притъмнен метър при Fist)
+    label_text_color: tuple[int, int, int] = (0, 0, 0)       # BGR: черен текст върху цветен етикет
     joint_radius: int = 3
     tip_radius: int = 5
     connection_thickness: int = 2
-    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)    # BGR: черно
+    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)       # BGR: черно
     show_faces: bool = True
     show_hands: bool = True
     show_skeleton: bool = True
@@ -111,6 +127,7 @@ class AppConfig:
     )
     conflict_filter: ConflictFilterConfig = field(default_factory=ConflictFilterConfig)
     gesture: GestureConfig = field(default_factory=GestureConfig)
+    capture: CaptureConfig = field(default_factory=CaptureConfig)
     display: DisplayConfig = field(default_factory=DisplayConfig)
 
 

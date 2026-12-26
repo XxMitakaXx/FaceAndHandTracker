@@ -1,6 +1,12 @@
 import cv2
 
 from src.camera import CameraStream
+from src.capture import (
+    GestureCaptureController,
+    draw_capture_flash,
+    draw_capture_progress,
+    draw_capture_toast,
+)
 from src.config import AppConfig, DEFAULT_CONFIG, DisplayConfig, TrackerConfig
 from src.detectors import VisionDetectors
 from src.gestures import (
@@ -111,33 +117,41 @@ def draw_hud(
     fps: float,
     hand_count: int,
     max_hands: int,
+    saved_count: int,
     show_faces: bool,
     show_hands: bool,
     show_skeleton: bool,
     show_gestures: bool,
     show_pinch_meter: bool,
+    auto_capture: bool,
     use_smoothing: bool,
     total_fingers: int | None,
     fg_color: tuple[int, int, int],
     shadow_color: tuple[int, int, int],
 ) -> None:
-    """Показва FPS, брой ръце/пръсти и клавишните превключватели на два компактни реда."""
+    """Показва FPS, броячи и клавишните превключватели на три компактни реда."""
     line1 = f"FPS: {fps:4.1f}"
     if show_hands:
         line1 += f" | Hands: {hand_count}/{max_hands}"
         if total_fingers is not None:
             line1 += f" | Fingers: {total_fingers}"
+    line1 += f" | Photos: {saved_count}"
 
     line2 = (
         f"[f]Face:{'ON' if show_faces else 'OFF'} "
         f"[h]Hand:{'ON' if show_hands else 'OFF'} "
         f"[l]Skel:{'ON' if show_skeleton else 'OFF'} "
-        f"[g]Gest:{'ON' if show_gestures else 'OFF'} "
-        f"[p]Pinch:{'ON' if show_pinch_meter else 'OFF'} "
-        f"[s]EMA:{'ON' if use_smoothing else 'OFF'}"
+        f"[g]Gest:{'ON' if show_gestures else 'OFF'}"
     )
 
-    for text, pos in ((line1, (12, 24)), (line2, (12, 46))):
+    line3 = (
+        f"[p]Pinch:{'ON' if show_pinch_meter else 'OFF'} "
+        f"[s]EMA:{'ON' if use_smoothing else 'OFF'} "
+        f"[a]AutoCap:{'ON' if auto_capture else 'OFF'} "
+        f"[c]Snap"
+    )
+
+    for text, pos in ((line1, (12, 22)), (line2, (12, 44)), (line3, (12, 66))):
         cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.5, shadow_color, 4, cv2.LINE_AA)
         cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.5, fg_color, 1, cv2.LINE_AA)
 
@@ -150,10 +164,21 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     conflict_cfg = config.conflict_filter
     disp_cfg = config.display
     gesture_cfg = config.gesture
+    capture_cfg = config.capture
 
     gesture_stabilizer = GestureStabilizer(
         window_size=gesture_cfg.stability_window,
         min_votes=gesture_cfg.stability_min_votes,
+    )
+    capture = GestureCaptureController(
+        output_dir=capture_cfg.output_dir,
+        trigger_gesture=capture_cfg.trigger_gesture,
+        hold_seconds=capture_cfg.hold_seconds,
+        cooldown_seconds=capture_cfg.cooldown_seconds,
+        grace_seconds=capture_cfg.grace_seconds,
+        flash_seconds=capture_cfg.flash_seconds,
+        toast_seconds=capture_cfg.toast_seconds,
+        file_extension=capture_cfg.file_extension,
     )
 
     show_faces = disp_cfg.show_faces
@@ -161,6 +186,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     show_skeleton = disp_cfg.show_skeleton
     show_gestures = disp_cfg.show_gestures
     show_pinch_meter = disp_cfg.show_pinch_meter
+    auto_capture = capture_cfg.auto_capture_enabled
     use_smoothing = disp_cfg.use_smoothing
 
     with (
@@ -179,9 +205,10 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     ):
         print(
             f"Камерата е активна: {camera.width}x{camera.height} | До {det_cfg.max_hands} ръце\n"
-            "Цветове: Лице = зелено | Лява ръка = циан | Дясна ръка = оранжево | Pinch = магента\n"
-            "Клавиши: [f] лица | [h] ръце | [l] скелет | [g] жестове | [p] Pinch скала | "
-            "[s] изглаждане | [q] / [Esc] изход"
+            f"Auto Capture: задръж [{capture_cfg.trigger_gesture}] за {capture_cfg.hold_seconds:.1f}s "
+            f"-> {capture_cfg.output_dir}\n"
+            "Клавиши: [f] лица | [h] ръце | [l] скелет | [g] жестове | [p] Pinch | "
+            "[a] Auto Capture | [c] снимка | [s] EMA | [q] / [Esc] изход"
         )
 
         try:
@@ -191,6 +218,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     print("Неуспешно прочитане на кадър от камерата.")
                     break
 
+                clean_frame = frame.copy() if capture_cfg.save_clean_frame else None
                 frame_h, frame_w = frame.shape[:2]
                 face_dets, hand_dets = detectors.detect(
                     frame,
@@ -219,6 +247,8 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                 total_fingers: int | None = None
                 active_hand_ids: set[int] = set()
                 hand_count = 0
+                trigger_active = False
+
                 if show_hands:
                     total_fingers = 0 if disp_cfg.show_finger_count else None
                     hand_tracks = hand_tracker.update(hand_dets, use_smoothing=use_smoothing)
@@ -256,6 +286,8 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                                     victory_vertical_ratio=gesture_cfg.victory_vertical_ratio,
                                 )
                                 gesture_name = gesture_stabilizer.update(track.track_id, raw_gesture)
+                                if gesture_name == capture_cfg.trigger_gesture:
+                                    trigger_active = True
 
                             if show_pinch_meter:
                                 pinch_metrics = get_pinch_metrics(
@@ -331,21 +363,55 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
 
                 gesture_stabilizer.prune(active_hand_ids if show_gestures else set())
 
+                capture_state = capture.update(
+                    trigger_active=show_hands and show_gestures and trigger_active,
+                    enabled=auto_capture,
+                )
+
+                annotated_snapshot = None if capture_cfg.save_clean_frame else frame.copy()
+                if capture_state.should_capture:
+                    target_frame = clean_frame if clean_frame is not None else annotated_snapshot
+                    capture.save_frame(target_frame)
+
                 draw_hud(
                     frame,
                     camera.fps,
                     hand_count,
                     det_cfg.max_hands,
+                    capture.saved_count,
                     show_faces,
                     show_hands,
                     show_skeleton,
                     show_gestures,
                     show_pinch_meter,
+                    auto_capture,
                     use_smoothing,
                     total_fingers=total_fingers,
                     fg_color=disp_cfg.box_color,
                     shadow_color=disp_cfg.hud_shadow_color,
                 )
+
+                if not capture_state.should_capture and capture_state.progress > 0.0:
+                    draw_capture_progress(
+                        frame,
+                        trigger_gesture=capture_cfg.trigger_gesture,
+                        progress=capture_state.progress,
+                        remaining_seconds=capture_state.remaining_seconds,
+                        accent_color=disp_cfg.capture_accent_color,
+                        shadow_color=disp_cfg.hud_shadow_color,
+                    )
+
+                toast = capture.toast_info()
+                if toast is not None:
+                    draw_capture_toast(
+                        frame,
+                        text=toast[0],
+                        accent_color=disp_cfg.capture_accent_color,
+                        is_error=toast[1],
+                    )
+
+                draw_capture_flash(frame, capture.flash_alpha())
+
                 cv2.imshow(disp_cfg.window_title, frame)
 
                 key = cv2.waitKey(1) & 0xFF
@@ -361,6 +427,11 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     show_gestures = not show_gestures
                 elif key in (ord("p"), ord("P")):
                     show_pinch_meter = not show_pinch_meter
+                elif key in (ord("a"), ord("A")):
+                    auto_capture = not auto_capture
+                elif key in (ord("c"), ord("C")):
+                    target_frame = clean_frame if clean_frame is not None else annotated_snapshot
+                    capture.save_frame(target_frame)
                 elif key in (ord("s"), ord("S")):
                     use_smoothing = not use_smoothing
         finally:
