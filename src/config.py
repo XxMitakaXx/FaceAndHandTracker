@@ -17,7 +17,7 @@ class DetectorConfig:
     face_model_path: Path = MODELS_DIR / "blaze_face_short_range.tflite"
     hand_model_path: Path = MODELS_DIR / "hand_landmarker.task"
     face_confidence: float = 0.7
-    max_hands: int = 2
+    max_hands: int = 4
     hand_detection_confidence: float = 0.5
     hand_presence_confidence: float = 0.5
     hand_tracking_confidence: float = 0.5
@@ -48,6 +48,8 @@ class GestureConfig:
     thumb_extend_ratio: float = 1.12
     finger_extend_ratio: float = 1.12
     pinch_distance_ratio: float = 0.35
+    pinch_max_ratio: float = 1.20
+    pinch_line_threshold: float = 0.45
     pinch_min_index_reach: float = 0.55
     thumb_vertical_ratio: float = 0.8
     victory_vertical_ratio: float = 0.8
@@ -58,20 +60,24 @@ class GestureConfig:
 @dataclass(frozen=True)
 class DisplayConfig:
     window_title: str = "Face & Hand Tracker"
-    box_color: tuple[int, int, int] = (0, 255, 0)            # BGR: чисто зелено
-    skeleton_line_color: tuple[int, int, int] = (0, 255, 0)  # BGR: зелени връзки
-    joint_color: tuple[int, int, int] = (255, 255, 255)      # BGR: бели стави
-    tip_color: tuple[int, int, int] = (0, 255, 255)          # BGR: жълти върхове
-    pinch_color: tuple[int, int, int] = (255, 0, 255)        # BGR: магента при Pinch
+    box_color: tuple[int, int, int] = (0, 255, 0)         # BGR: зелено (лица / резервен цвят)
+    left_hand_color: tuple[int, int, int] = (255, 210, 0) # BGR: циан (лява ръка)
+    right_hand_color: tuple[int, int, int] = (0, 128, 255)# BGR: оранжево (дясна ръка)
+    joint_color: tuple[int, int, int] = (255, 255, 255)   # BGR: бели стави
+    tip_color: tuple[int, int, int] = (0, 255, 255)       # BGR: жълти върхове
+    pinch_color: tuple[int, int, int] = (255, 0, 255)     # BGR: магента при Pinch
+    muted_color: tuple[int, int, int] = (110, 110, 110)   # BGR: сиво (притъмнен метър при Fist)
+    label_text_color: tuple[int, int, int] = (0, 0, 0)    # BGR: черен текст върху цветен етикет
     joint_radius: int = 3
     tip_radius: int = 5
     connection_thickness: int = 2
-    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)       # BGR: черно
+    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)    # BGR: черно
     show_faces: bool = True
     show_hands: bool = True
     show_skeleton: bool = True
     show_finger_count: bool = True
     show_gestures: bool = True
+    show_pinch_meter: bool = True
     use_smoothing: bool = True
 
 

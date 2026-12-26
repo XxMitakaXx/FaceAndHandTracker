@@ -5,6 +5,7 @@ import cv2
 
 
 Point2D = tuple[float, float]
+BBox = tuple[float, float, float, float]
 FingerStates = tuple[bool, bool, bool, bool, bool]  # (thumb, index, middle, ring, pinky)
 
 WRIST_INDEX = 0
@@ -81,6 +82,30 @@ def count_extended_fingers(
 ) -> int:
     """Брои вдигнатите пръсти (0..5) от 21 ключови точки, независимо от ориентацията."""
     return sum(get_finger_states(landmarks, thumb_extend_ratio, finger_extend_ratio))
+
+
+def get_pinch_metrics(
+    landmarks: list[Point2D],
+    pinch_distance_ratio: float = 0.35,
+    pinch_max_ratio: float = 1.20,
+) -> tuple[float, float] | None:
+    """Връща (нормализирано разстояние, близост 0.0..1.0) между палеца и показалеца."""
+    if len(landmarks) < 21:
+        return None
+
+    palm_size = _distance(landmarks[WRIST_INDEX], landmarks[MIDDLE_MCP_INDEX])
+    if palm_size <= 1e-6:
+        return None
+
+    norm_dist = _distance(landmarks[THUMB_TIP_INDEX], landmarks[INDEX_TIP_INDEX]) / palm_size
+    span = pinch_max_ratio - pinch_distance_ratio
+    if span <= 1e-6:
+        closeness = 1.0 if norm_dist <= pinch_distance_ratio else 0.0
+    else:
+        closeness = 1.0 - ((norm_dist - pinch_distance_ratio) / span)
+        closeness = max(0.0, min(1.0, closeness))
+
+    return (norm_dist, closeness)
 
 
 def classify_gesture(
@@ -206,6 +231,21 @@ def draw_hand_skeleton(
             cv2.circle(frame, pt, joint_radius, joint_color, -1, cv2.LINE_AA)
 
 
+def draw_pinch_approach_line(
+    frame,
+    landmarks: list[Point2D],
+    color: tuple[int, int, int],
+    thickness: int = 1,
+) -> None:
+    """Рисува тънка насочваща линия между палеца и показалеца при доближаване."""
+    if len(landmarks) < 21:
+        return
+
+    thumb_pt = (int(round(landmarks[THUMB_TIP_INDEX][0])), int(round(landmarks[THUMB_TIP_INDEX][1])))
+    index_pt = (int(round(landmarks[INDEX_TIP_INDEX][0])), int(round(landmarks[INDEX_TIP_INDEX][1])))
+    cv2.line(frame, thumb_pt, index_pt, color, thickness, cv2.LINE_AA)
+
+
 def draw_pinch_indicator(
     frame,
     landmarks: list[Point2D],
@@ -213,7 +253,7 @@ def draw_pinch_indicator(
     thickness: int = 3,
     radius: int = 7,
 ) -> None:
-    """Откроява линията и средната точка между палеца и показалеца при Pinch."""
+    """Откроява линията и средната точка между палеца и показалеца при активен Pinch."""
     if len(landmarks) < 21:
         return
 
@@ -223,3 +263,57 @@ def draw_pinch_indicator(
 
     cv2.line(frame, thumb_pt, index_pt, color, thickness, cv2.LINE_AA)
     cv2.circle(frame, mid_pt, radius, color, -1, cv2.LINE_AA)
+
+
+def draw_pinch_meter(
+    frame,
+    bbox: BBox,
+    closeness: float,
+    frame_w: int,
+    frame_h: int,
+    fill_color: tuple[int, int, int],
+    border_color: tuple[int, int, int],
+    shadow_color: tuple[int, int, int] = (0, 0, 0),
+    bar_width: int = 8,
+    gap: int = 6,
+) -> None:
+    """Рисува компактна вертикална скала за близостта при Pinch до рамката на ръката."""
+    x1 = max(0, int(round(bbox[0])))
+    y1 = max(0, int(round(bbox[1])))
+    x2 = min(frame_w - 1, int(round(bbox[2])))
+    y2 = min(frame_h - 1, int(round(bbox[3])))
+
+    if x2 + gap + bar_width < frame_w:
+        bar_x1 = x2 + gap
+        bar_x2 = bar_x1 + bar_width
+    else:
+        bar_x2 = max(bar_width, x1 - gap)
+        bar_x1 = max(0, bar_x2 - bar_width)
+
+    bar_h = max(48, min(180, y2 - y1))
+    bar_y2 = min(frame_h - 1, y2)
+    bar_y1 = max(0, bar_y2 - bar_h)
+
+    if bar_x2 <= bar_x1 + 2 or bar_y2 <= bar_y1 + 2:
+        return
+
+    clamped = max(0.0, min(1.0, closeness))
+    cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), (20, 20, 20), -1)
+
+    inner_h = bar_y2 - bar_y1 - 2
+    fill_h = int(round(inner_h * clamped))
+    if fill_h > 0:
+        fill_y1 = max(bar_y1 + 1, bar_y2 - 1 - fill_h)
+        cv2.rectangle(frame, (bar_x1 + 1, fill_y1), (bar_x2 - 1, bar_y2 - 1), fill_color, -1)
+
+    cv2.rectangle(frame, (bar_x1, bar_y1), (bar_x2, bar_y2), border_color, 1)
+
+    pct_text = f"{int(round(clamped * 100))}%"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.4
+    (text_w, text_h), _ = cv2.getTextSize(pct_text, font, font_scale, 1)
+    text_x = max(2, min(bar_x1 - (text_w - bar_width) // 2, frame_w - text_w - 2))
+    text_y = bar_y1 - 5 if bar_y1 - 5 > text_h + 2 else min(frame_h - 4, bar_y2 + text_h + 4)
+
+    cv2.putText(frame, pct_text, (text_x, text_y), font, font_scale, shadow_color, 3, cv2.LINE_AA)
+    cv2.putText(frame, pct_text, (text_x, text_y), font, font_scale, fill_color, 1, cv2.LINE_AA)

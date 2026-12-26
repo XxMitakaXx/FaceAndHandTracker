@@ -1,14 +1,17 @@
 import cv2
 
 from src.camera import CameraStream
-from src.config import AppConfig, DEFAULT_CONFIG, TrackerConfig
+from src.config import AppConfig, DEFAULT_CONFIG, DisplayConfig, TrackerConfig
 from src.detectors import VisionDetectors
 from src.gestures import (
     GestureStabilizer,
     classify_gesture,
     draw_hand_skeleton,
+    draw_pinch_approach_line,
     draw_pinch_indicator,
+    draw_pinch_meter,
     get_finger_states,
+    get_pinch_metrics,
 )
 from src.tracker import BoxTracker, Detection, TrackedObject, box_overlap_ratio
 
@@ -24,6 +27,15 @@ def build_tracker(cfg: TrackerConfig) -> BoxTracker:
         min_hits=cfg.min_hits,
         max_missed=cfg.max_missed,
     )
+
+
+def get_hand_color(label: str, disp_cfg: DisplayConfig) -> tuple[int, int, int]:
+    """Връща цвета за лява/дясна ръка (или резервния цвят при неизвестна)."""
+    if label.startswith("Left"):
+        return disp_cfg.left_hand_color
+    if label.startswith("Right"):
+        return disp_cfg.right_hand_color
+    return disp_cfg.box_color
 
 
 def filter_face_hand_conflicts(
@@ -52,55 +64,82 @@ def draw_labeled_box(
     track: TrackedObject,
     frame_w: int,
     frame_h: int,
-    color: tuple[int, int, int],
+    box_color: tuple[int, int, int],
+    pill_color: tuple[int, int, int],
+    text_color: tuple[int, int, int],
+    thickness: int = 2,
     finger_count: int | None = None,
     gesture: str | None = None,
 ) -> None:
-    """Рисува цветна рамка и етикет с ID, брой пръсти, жест и увереност."""
+    """Рисува рамка и контрастна цветна лентичка с ID, брой пръсти, жест и увереност."""
     x1 = max(0, int(round(track.bbox[0])))
     y1 = max(0, int(round(track.bbox[1])))
     x2 = min(frame_w - 1, int(round(track.bbox[2])))
     y2 = min(frame_h - 1, int(round(track.bbox[3])))
 
-    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, thickness)
 
     fingers_text = f" ({finger_count}/5)" if finger_count is not None else ""
     gesture_text = f" [{gesture}]" if gesture else ""
     score_text = f" {track.score * 100:.0f}%" if track.score > 0 else ""
     label = f"{track.label} #{track.track_id}{fingers_text}{gesture_text}{score_text}"
-    label_y = y1 - 10 if y1 - 10 > 20 else y1 + 22
 
-    cv2.putText(frame, label, (x1, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2, cv2.LINE_AA)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.55
+    font_thickness = 2
+    (text_w, text_h), baseline = cv2.getTextSize(label, font, font_scale, font_thickness)
+    pad_x, pad_y = 6, 4
+    pill_w = text_w + 2 * pad_x
+    pill_h = text_h + baseline + 2 * pad_y
+
+    rect_x1 = max(0, min(x1, frame_w - 1 - pill_w))
+    rect_x2 = min(frame_w - 1, rect_x1 + pill_w)
+    if y1 - pill_h - 2 >= 0:
+        rect_y2 = y1 - 2
+        rect_y1 = rect_y2 - pill_h
+    else:
+        rect_y1 = max(0, min(y1 + 2, frame_h - 1 - pill_h))
+        rect_y2 = min(frame_h - 1, rect_y1 + pill_h)
+
+    cv2.rectangle(frame, (rect_x1, rect_y1), (rect_x2, rect_y2), pill_color, -1)
+    text_pos = (rect_x1 + pad_x, rect_y1 + pad_y + text_h)
+    cv2.putText(frame, label, text_pos, font, font_scale, text_color, font_thickness, cv2.LINE_AA)
 
 
 def draw_hud(
     frame,
     fps: float,
+    hand_count: int,
+    max_hands: int,
     show_faces: bool,
     show_hands: bool,
     show_skeleton: bool,
     show_gestures: bool,
+    show_pinch_meter: bool,
     use_smoothing: bool,
     total_fingers: int | None,
     fg_color: tuple[int, int, int],
     shadow_color: tuple[int, int, int],
 ) -> None:
-    """Показва FPS, общия брой пръсти и превключвателите на два компактни реда."""
+    """Показва FPS, брой ръце/пръсти и клавишните превключватели на два компактни реда."""
     line1 = f"FPS: {fps:4.1f}"
-    if total_fingers is not None:
-        line1 += f" | Fingers: {total_fingers}"
+    if show_hands:
+        line1 += f" | Hands: {hand_count}/{max_hands}"
+        if total_fingers is not None:
+            line1 += f" | Fingers: {total_fingers}"
 
     line2 = (
-        f"[f]Faces:{'ON' if show_faces else 'OFF'} "
-        f"[h]Hands:{'ON' if show_hands else 'OFF'} "
+        f"[f]Face:{'ON' if show_faces else 'OFF'} "
+        f"[h]Hand:{'ON' if show_hands else 'OFF'} "
         f"[l]Skel:{'ON' if show_skeleton else 'OFF'} "
         f"[g]Gest:{'ON' if show_gestures else 'OFF'} "
+        f"[p]Pinch:{'ON' if show_pinch_meter else 'OFF'} "
         f"[s]EMA:{'ON' if use_smoothing else 'OFF'}"
     )
 
-    for text, pos in ((line1, (12, 26)), (line2, (12, 50))):
-        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, shadow_color, 4, cv2.LINE_AA)
-        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, fg_color, 1, cv2.LINE_AA)
+    for text, pos in ((line1, (12, 24)), (line2, (12, 46))):
+        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.5, shadow_color, 4, cv2.LINE_AA)
+        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.5, fg_color, 1, cv2.LINE_AA)
 
 
 def main(config: AppConfig = DEFAULT_CONFIG) -> None:
@@ -121,6 +160,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     show_hands = disp_cfg.show_hands
     show_skeleton = disp_cfg.show_skeleton
     show_gestures = disp_cfg.show_gestures
+    show_pinch_meter = disp_cfg.show_pinch_meter
     use_smoothing = disp_cfg.use_smoothing
 
     with (
@@ -138,8 +178,10 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
         ) as detectors,
     ):
         print(
-            f"Камерата е активна: {camera.width}x{camera.height}\n"
-            "Клавиши: [f] лица | [h] ръце | [l] скелет | [g] жестове | [s] изглаждане | [q] / [Esc] изход"
+            f"Камерата е активна: {camera.width}x{camera.height} | До {det_cfg.max_hands} ръце\n"
+            "Цветове: Лице = зелено | Лява ръка = циан | Дясна ръка = оранжево | Pinch = магента\n"
+            "Клавиши: [f] лица | [h] ръце | [l] скелет | [g] жестове | [p] Pinch скала | "
+            "[s] изглаждане | [q] / [Esc] изход"
         )
 
         try:
@@ -164,16 +206,30 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                         overlap_threshold=conflict_cfg.overlap_threshold,
                     )
                     for track in face_tracker.update(face_dets, use_smoothing=use_smoothing):
-                        draw_labeled_box(frame, track, frame_w, frame_h, disp_cfg.box_color)
+                        draw_labeled_box(
+                            frame,
+                            track,
+                            frame_w,
+                            frame_h,
+                            box_color=disp_cfg.box_color,
+                            pill_color=disp_cfg.box_color,
+                            text_color=disp_cfg.label_text_color,
+                        )
 
                 total_fingers: int | None = None
                 active_hand_ids: set[int] = set()
+                hand_count = 0
                 if show_hands:
                     total_fingers = 0 if disp_cfg.show_finger_count else None
-                    for track in hand_tracker.update(hand_dets, use_smoothing=use_smoothing):
+                    hand_tracks = hand_tracker.update(hand_dets, use_smoothing=use_smoothing)
+                    hand_count = len(hand_tracks)
+
+                    for track in hand_tracks:
                         active_hand_ids.add(track.track_id)
+                        hand_color = get_hand_color(track.label, disp_cfg)
                         finger_count: int | None = None
                         gesture_name: str | None = None
+                        pinch_closeness: float | None = None
 
                         if track.landmarks is not None:
                             finger_states = None
@@ -201,11 +257,27 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                                 )
                                 gesture_name = gesture_stabilizer.update(track.track_id, raw_gesture)
 
+                            if show_pinch_meter:
+                                pinch_metrics = get_pinch_metrics(
+                                    track.landmarks,
+                                    pinch_distance_ratio=gesture_cfg.pinch_distance_ratio,
+                                    pinch_max_ratio=gesture_cfg.pinch_max_ratio,
+                                )
+                                if pinch_metrics is not None:
+                                    pinch_closeness = pinch_metrics[1]
+
+                            is_pinched = (
+                                gesture_name == "Pinch"
+                                if show_gestures
+                                else (pinch_closeness is not None and pinch_closeness >= 1.0)
+                            )
+                            is_pinch_muted = show_gestures and gesture_name == "Fist"
+
                             if show_skeleton:
                                 draw_hand_skeleton(
                                     frame,
                                     track.landmarks,
-                                    line_color=disp_cfg.skeleton_line_color,
+                                    line_color=hand_color,
                                     joint_color=disp_cfg.joint_color,
                                     tip_color=disp_cfg.tip_color,
                                     connection_thickness=disp_cfg.connection_thickness,
@@ -213,15 +285,46 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                                     tip_radius=disp_cfg.tip_radius,
                                 )
 
-                            if gesture_name == "Pinch":
-                                draw_pinch_indicator(frame, track.landmarks, color=disp_cfg.pinch_color)
+                            if show_pinch_meter and pinch_closeness is not None:
+                                if (
+                                    not is_pinched
+                                    and not is_pinch_muted
+                                    and pinch_closeness >= gesture_cfg.pinch_line_threshold
+                                ):
+                                    draw_pinch_approach_line(frame, track.landmarks, color=hand_color)
 
+                                meter_color = (
+                                    disp_cfg.pinch_color
+                                    if is_pinched
+                                    else (disp_cfg.muted_color if is_pinch_muted else hand_color)
+                                )
+                                draw_pinch_meter(
+                                    frame,
+                                    track.bbox,
+                                    pinch_closeness,
+                                    frame_w,
+                                    frame_h,
+                                    fill_color=meter_color,
+                                    border_color=meter_color,
+                                    shadow_color=disp_cfg.hud_shadow_color,
+                                )
+
+                            if is_pinched:
+                                draw_pinch_indicator(frame, track.landmarks, color=disp_cfg.pinch_color)
+                        else:
+                            is_pinched = False
+
+                        box_color = disp_cfg.pinch_color if is_pinched else hand_color
+                        box_thickness = 3 if is_pinched else 2
                         draw_labeled_box(
                             frame,
                             track,
                             frame_w,
                             frame_h,
-                            disp_cfg.box_color,
+                            box_color=box_color,
+                            pill_color=hand_color,
+                            text_color=disp_cfg.label_text_color,
+                            thickness=box_thickness,
                             finger_count=finger_count,
                             gesture=gesture_name,
                         )
@@ -231,10 +334,13 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                 draw_hud(
                     frame,
                     camera.fps,
+                    hand_count,
+                    det_cfg.max_hands,
                     show_faces,
                     show_hands,
                     show_skeleton,
                     show_gestures,
+                    show_pinch_meter,
                     use_smoothing,
                     total_fingers=total_fingers,
                     fg_color=disp_cfg.box_color,
@@ -253,6 +359,8 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     show_skeleton = not show_skeleton
                 elif key in (ord("g"), ord("G")):
                     show_gestures = not show_gestures
+                elif key in (ord("p"), ord("P")):
+                    show_pinch_meter = not show_pinch_meter
                 elif key in (ord("s"), ord("S")):
                     use_smoothing = not use_smoothing
         finally:
