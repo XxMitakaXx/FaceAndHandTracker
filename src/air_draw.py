@@ -5,7 +5,15 @@ import time
 import cv2
 import numpy as np
 
-from src.gestures import INDEX_TIP_INDEX, Point2D, THUMB_TIP_INDEX
+from src.gestures import (
+    FingerStates,
+    INDEX_MCP_INDEX,
+    INDEX_TIP_INDEX,
+    MIDDLE_MCP_INDEX,
+    Point2D,
+    THUMB_TIP_INDEX,
+    WRIST_INDEX,
+)
 
 
 DRAW_MODES: tuple[str, ...] = ("Pointing", "Pinch")
@@ -29,6 +37,56 @@ def get_draw_point(landmarks: list[Point2D], mode: str) -> Point2D | None:
     return landmarks[INDEX_TIP_INDEX]
 
 
+def is_draw_gesture_active(
+    mode: str,
+    landmarks: list[Point2D],
+    finger_states: FingerStates | None,
+    gesture_name: str | None,
+    is_currently_drawing: bool,
+    pinch_start_ratio: float = 0.38,
+    pinch_release_ratio: float = 0.55,
+    pinch_min_index_reach: float = 0.40,
+) -> bool:
+    """Определя дали четката да рисува с хистерезис за стабилно задържане при движение."""
+    if mode == "Pointing":
+        if gesture_name == "Pointing":
+            return True
+        # Докато рисуваме, кратко премигване на палеца не прекъсва линията
+        if is_currently_drawing and finger_states is not None:
+            _, index, middle, ring, pinky = finger_states
+            return index and not any((middle, ring, pinky))
+        return False
+
+    # Режим Pinch
+    if len(landmarks) < 21 or finger_states is None:
+        return gesture_name == "Pinch"
+
+    palm_size = math.hypot(
+        landmarks[WRIST_INDEX][0] - landmarks[MIDDLE_MCP_INDEX][0],
+        landmarks[WRIST_INDEX][1] - landmarks[MIDDLE_MCP_INDEX][1],
+    )
+    if palm_size <= 1e-6:
+        return False
+
+    _, _, middle, ring, pinky = finger_states
+    index_reach = math.hypot(
+        landmarks[INDEX_TIP_INDEX][0] - landmarks[INDEX_MCP_INDEX][0],
+        landmarks[INDEX_TIP_INDEX][1] - landmarks[INDEX_MCP_INDEX][1],
+    )
+    not_fist = any((middle, ring, pinky)) or (index_reach / palm_size) > pinch_min_index_reach
+
+    pinch_dist = math.hypot(
+        landmarks[THUMB_TIP_INDEX][0] - landmarks[INDEX_TIP_INDEX][0],
+        landmarks[THUMB_TIP_INDEX][1] - landmarks[INDEX_TIP_INDEX][1],
+    )
+    norm_dist = pinch_dist / palm_size
+
+    if is_currently_drawing:
+        return not_fist and norm_dist <= pinch_release_ratio
+
+    return gesture_name == "Pinch" or (not_fist and norm_dist <= pinch_start_ratio)
+
+
 class AirDrawController:
     """Управлява щрихи, Undo/Clear, цветове, режими и наслагване на рисунката."""
 
@@ -36,11 +94,12 @@ class AirDrawController:
         self,
         brush_colors: tuple[tuple[int, int, int], ...],
         brush_thickness: int = 5,
-        opacity: float = 0.92,
-        grace_seconds: float = 0.15,
+        opacity: float = 1.0,
+        grace_seconds: float = 0.30,
         min_point_distance: float = 3.0,
-        max_jump_distance: float = 120.0,
-        point_smoothing_alpha: float = 0.55,
+        max_jump_distance: float = 260.0,
+        point_smoothing_min_alpha: float = 0.40,
+        point_smoothing_max_alpha: float = 0.90,
         default_mode: str = "Pointing",
     ) -> None:
         self.brush_colors = brush_colors if brush_colors else ((255, 210, 0),)
@@ -49,7 +108,10 @@ class AirDrawController:
         self.grace_seconds = max(0.0, grace_seconds)
         self.min_point_distance = max(0.0, min_point_distance)
         self.max_jump_distance = max(10.0, max_jump_distance)
-        self.point_smoothing_alpha = max(0.05, min(1.0, point_smoothing_alpha))
+        self.point_smoothing_min_alpha = max(0.05, min(1.0, point_smoothing_min_alpha))
+        self.point_smoothing_max_alpha = max(
+            self.point_smoothing_min_alpha, min(1.0, point_smoothing_max_alpha)
+        )
 
         self._mode = default_mode if default_mode in DRAW_MODES else DRAW_MODES[0]
         self._color_index = 0
@@ -57,6 +119,7 @@ class AirDrawController:
         self._active_strokes: dict[int, Stroke] = {}
         self._last_seen: dict[int, float] = {}
         self._last_raw: dict[int, Point2D] = {}
+        self._last_smooth: dict[int, Point2D] = {}
 
     @property
     def mode(self) -> str:
@@ -73,6 +136,9 @@ class AirDrawController:
     @property
     def has_content(self) -> bool:
         return bool(self._strokes)
+
+    def is_stroke_active(self, track_id: int) -> bool:
+        return track_id in self._active_strokes
 
     def cycle_color(self) -> tuple[int, int, int]:
         """Сменя цвета на четката и приключва текущите щрихи."""
@@ -92,20 +158,23 @@ class AirDrawController:
         self._active_strokes.clear()
         self._last_seen.clear()
         self._last_raw.clear()
+        self._last_smooth.clear()
 
     def _end_track(self, track_id: int) -> None:
         self._active_strokes.pop(track_id, None)
         self._last_seen.pop(track_id, None)
         self._last_raw.pop(track_id, None)
+        self._last_smooth.pop(track_id, None)
 
     def update_hand(
         self,
         track_id: int,
         point: Point2D | None,
         active: bool,
+        frame_w: int = 0,
         now: float | None = None,
     ) -> bool:
-        """Обновява щриха за конкретна ръка. Връща True, ако ръката рисува в момента."""
+        """Обновява щриха за конкретна ръка. Връща True, ако е добавена/продължена точка."""
         now = time.monotonic() if now is None else now
 
         if not active or point is None:
@@ -115,15 +184,21 @@ class AirDrawController:
             return False
 
         stroke = self._active_strokes.get(track_id)
-        prev_pt = self._last_raw.get(track_id)
+        prev_raw = self._last_raw.get(track_id)
+        prev_smooth = self._last_smooth.get(track_id)
+        effective_max_jump = (
+            max(self.max_jump_distance, frame_w * 0.25)
+            if frame_w > 0
+            else self.max_jump_distance
+        )
         jump = (
-            math.hypot(point[0] - prev_pt[0], point[1] - prev_pt[1])
-            if prev_pt is not None
+            math.hypot(point[0] - prev_raw[0], point[1] - prev_raw[1])
+            if prev_raw is not None
             else 0.0
         )
 
-        # Нова линия, ако няма активен щрих или ръката е прескочила рязко
-        if stroke is None or jump > self.max_jump_distance:
+        # Нова линия, ако няма активен щрих или ръката е прескочила прекалено рязко
+        if stroke is None or jump > effective_max_jump:
             int_pt = (int(round(point[0])), int(round(point[1])))
             new_stroke = Stroke(
                 color=self.current_color,
@@ -133,20 +208,25 @@ class AirDrawController:
             self._strokes.append(new_stroke)
             self._active_strokes[track_id] = new_stroke
             self._last_raw[track_id] = point
+            self._last_smooth[track_id] = point
             self._last_seen[track_id] = now
             return True
 
-        # Леко изглаждане на върха за по-плавни криви
-        if prev_pt is not None and self.point_smoothing_alpha < 1.0:
-            a = self.point_smoothing_alpha
+        # Адаптивно изглаждане: по-плавно при бавно движение, по-бърза реакция при рязко
+        t = max(0.0, min(1.0, (jump - 8.0) / 42.0))
+        a = self.point_smoothing_min_alpha + t * (
+            self.point_smoothing_max_alpha - self.point_smoothing_min_alpha
+        )
+        if prev_smooth is not None:
             smooth_pt = (
-                a * point[0] + (1.0 - a) * prev_pt[0],
-                a * point[1] + (1.0 - a) * prev_pt[1],
+                a * point[0] + (1.0 - a) * prev_smooth[0],
+                a * point[1] + (1.0 - a) * prev_smooth[1],
             )
         else:
             smooth_pt = point
 
-        self._last_raw[track_id] = smooth_pt
+        self._last_raw[track_id] = point
+        self._last_smooth[track_id] = smooth_pt
         self._last_seen[track_id] = now
 
         last_saved = stroke.points[-1]
@@ -190,7 +270,7 @@ class AirDrawController:
                 cv2.polylines(target, [pts], False, stroke.color, stroke.thickness, cv2.LINE_AA)
 
     def composite(self, frame: np.ndarray) -> None:
-        """Наслагва всички щрихи върху кадъра с реално anti-aliasing изглаждане."""
+        """Наслагва всички щрихи върху кадъра."""
         if not self._strokes:
             return
         if self.opacity >= 1.0:
@@ -209,11 +289,11 @@ def draw_brush_cursor(
     thickness: int,
     is_drawing: bool,
 ) -> None:
-    """Рисува курсор върху пръста: празен ринг при готовност и плътна точка при рисуване."""
+    """Рисува курсор върху пръста без да скрива магента индикатора при Pinch."""
     pt = (int(round(point[0])), int(round(point[1])))
     if is_drawing:
-        radius = max(5, thickness // 2 + 2)
-        cv2.circle(frame, pt, radius + 2, (255, 255, 255), 2, cv2.LINE_AA)
+        radius = max(4, thickness // 2 + 1)
+        cv2.circle(frame, pt, radius + 1, (255, 255, 255), 1, cv2.LINE_AA)
         cv2.circle(frame, pt, radius, color, -1, cv2.LINE_AA)
     else:
         radius = max(7, thickness // 2 + 4)

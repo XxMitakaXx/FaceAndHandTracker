@@ -2,7 +2,12 @@ import time
 
 import cv2
 
-from src.air_draw import AirDrawController, draw_brush_cursor, get_draw_point
+from src.air_draw import (
+    AirDrawController,
+    draw_brush_cursor,
+    get_draw_point,
+    is_draw_gesture_active,
+)
 from src.camera import CameraStream
 from src.capture import (
     GestureCaptureController,
@@ -211,7 +216,8 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
         grace_seconds=air_draw_cfg.grace_seconds,
         min_point_distance=air_draw_cfg.min_point_distance,
         max_jump_distance=air_draw_cfg.max_jump_distance,
-        point_smoothing_alpha=air_draw_cfg.point_smoothing_alpha,
+        point_smoothing_min_alpha=air_draw_cfg.point_smoothing_min_alpha,
+        point_smoothing_max_alpha=air_draw_cfg.point_smoothing_max_alpha,
         default_mode=air_draw_cfg.default_mode,
     )
 
@@ -323,12 +329,24 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
 
                             if air_draw_enabled:
                                 draw_point = get_draw_point(track.landmarks, air_draw.mode)
-                                is_drawing = air_draw.update_hand(
+                                draw_active = is_draw_gesture_active(
+                                    mode=air_draw.mode,
+                                    landmarks=track.landmarks,
+                                    finger_states=finger_states,
+                                    gesture_name=gesture_name,
+                                    is_currently_drawing=air_draw.is_stroke_active(track.track_id),
+                                    pinch_start_ratio=air_draw_cfg.pinch_start_ratio,
+                                    pinch_release_ratio=air_draw_cfg.pinch_release_ratio,
+                                    pinch_min_index_reach=air_draw_cfg.pinch_min_index_reach,
+                                )
+                                wrote_point = air_draw.update_hand(
                                     track.track_id,
                                     draw_point,
-                                    active=(gesture_name == air_draw.mode),
+                                    active=draw_active,
+                                    frame_w=frame_w,
                                     now=now,
                                 )
+                                is_drawing = wrote_point or air_draw.is_stroke_active(track.track_id)
 
                         hand_render_data.append(
                             {
@@ -377,12 +395,17 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     pinch_closeness = item["pinch_closeness"]
 
                     if track.landmarks is not None:
+                        is_pinch_drawing = (
+                            air_draw_enabled and air_draw.mode == "Pinch" and item["is_drawing"]
+                        )
                         is_pinched = (
                             gesture_name == "Pinch"
                             if show_gestures
                             else (pinch_closeness is not None and pinch_closeness >= 1.0)
+                        ) or is_pinch_drawing
+                        is_pinch_muted = (
+                            show_gestures and gesture_name == "Fist" and not is_pinch_drawing
                         )
-                        is_pinch_muted = show_gestures and gesture_name == "Fist"
 
                         if show_skeleton:
                             draw_hand_skeleton(

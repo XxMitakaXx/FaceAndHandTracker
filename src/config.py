@@ -77,11 +77,15 @@ class AirDrawConfig:
     enabled: bool = False
     default_mode: str = "Pointing"  # "Pointing" или "Pinch"
     brush_thickness: int = 5
-    opacity: float = 0.92
-    grace_seconds: float = 0.15
+    opacity: float = 1.0            # 1.0 = без frame.copy() и addWeighted за по-висок FPS
+    grace_seconds: float = 0.30
     min_point_distance: float = 3.0
-    max_jump_distance: float = 120.0
-    point_smoothing_alpha: float = 0.55
+    max_jump_distance: float = 260.0
+    point_smoothing_min_alpha: float = 0.40
+    point_smoothing_max_alpha: float = 0.90
+    pinch_start_ratio: float = 0.38
+    pinch_release_ratio: float = 0.55
+    pinch_min_index_reach: float = 0.40
     include_in_capture: bool = True
     brush_colors: tuple[tuple[int, int, int], ...] = (
         (255, 210, 0),    # BGR: циан
@@ -142,7 +146,7 @@ class AppConfig:
             low_move_ratio=0.02,
             high_move_ratio=0.15,
             iou_threshold=0.2,
-            max_distance=220.0,
+            max_distance=300.0,
             min_hits=2,
             max_missed=4,
         )
