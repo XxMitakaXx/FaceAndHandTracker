@@ -1,19 +1,29 @@
 import cv2
 
 from src.camera import CameraStream
+from src.config import AppConfig, DEFAULT_CONFIG, TrackerConfig
 from src.detectors import VisionDetectors
 from src.tracker import BoxTracker, Detection, TrackedObject, box_overlap_ratio
 
 
-GREEN = (0, 255, 0)
-BLACK = (0, 0, 0)
+def build_tracker(cfg: TrackerConfig) -> BoxTracker:
+    return BoxTracker(
+        min_alpha=cfg.min_alpha,
+        max_alpha=cfg.max_alpha,
+        low_move_ratio=cfg.low_move_ratio,
+        high_move_ratio=cfg.high_move_ratio,
+        iou_threshold=cfg.iou_threshold,
+        max_distance=cfg.max_distance,
+        min_hits=cfg.min_hits,
+        max_missed=cfg.max_missed,
+    )
 
 
 def filter_face_hand_conflicts(
     face_dets: list[Detection],
     hand_dets: list[Detection],
-    max_suspect_score: float = 0.85,
-    overlap_threshold: float = 0.55,
+    max_suspect_score: float,
+    overlap_threshold: float,
 ) -> list[Detection]:
     """Игнорира колебливи face детекции, които силно се припокриват с открита ръка."""
     if not hand_dets:
@@ -30,23 +40,37 @@ def filter_face_hand_conflicts(
     return filtered
 
 
-def draw_labeled_box(frame, track: TrackedObject, frame_w: int, frame_h: int) -> None:
-    """Рисува зелена рамка и етикет с ID и процент увереност."""
+def draw_labeled_box(
+    frame,
+    track: TrackedObject,
+    frame_w: int,
+    frame_h: int,
+    color: tuple[int, int, int],
+) -> None:
+    """Рисува цветна рамка и етикет с ID и процент увереност."""
     x1 = max(0, int(round(track.bbox[0])))
     y1 = max(0, int(round(track.bbox[1])))
     x2 = min(frame_w - 1, int(round(track.bbox[2])))
     y2 = min(frame_h - 1, int(round(track.bbox[3])))
 
-    cv2.rectangle(frame, (x1, y1), (x2, y2), GREEN, 2)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
     score_text = f" {track.score * 100:.0f}%" if track.score > 0 else ""
     label = f"{track.label} #{track.track_id}{score_text}"
     label_y = y1 - 10 if y1 - 10 > 20 else y1 + 22
 
-    cv2.putText(frame, label, (x1, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, GREEN, 2, cv2.LINE_AA)
+    cv2.putText(frame, label, (x1, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2, cv2.LINE_AA)
 
 
-def draw_hud(frame, fps: float, show_faces: bool, show_hands: bool, use_smoothing: bool) -> None:
+def draw_hud(
+    frame,
+    fps: float,
+    show_faces: bool,
+    show_hands: bool,
+    use_smoothing: bool,
+    fg_color: tuple[int, int, int],
+    shadow_color: tuple[int, int, int],
+) -> None:
     """Показва FPS и активните превключватели в горния ляв ъгъл."""
     status = (
         f"FPS: {fps:4.1f} | "
@@ -55,39 +79,34 @@ def draw_hud(frame, fps: float, show_faces: bool, show_hands: bool, use_smoothin
         f"Adaptive EMA [s]: {'ON' if use_smoothing else 'OFF'}"
     )
     pos = (12, 28)
-    cv2.putText(frame, status, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, BLACK, 4, cv2.LINE_AA)
-    cv2.putText(frame, status, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, GREEN, 1, cv2.LINE_AA)
+    cv2.putText(frame, status, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, shadow_color, 4, cv2.LINE_AA)
+    cv2.putText(frame, status, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.55, fg_color, 1, cv2.LINE_AA)
 
 
-def main() -> None:
-    face_tracker = BoxTracker(
-        min_alpha=0.20,
-        max_alpha=0.75,
-        low_move_ratio=0.02,
-        high_move_ratio=0.16,
-        iou_threshold=0.3,
-        max_distance=150.0,
-        min_hits=3,
-        max_missed=5,
-    )
-    hand_tracker = BoxTracker(
-        min_alpha=0.25,
-        max_alpha=0.92,
-        low_move_ratio=0.02,
-        high_move_ratio=0.15,
-        iou_threshold=0.2,
-        max_distance=220.0,
-        min_hits=2,
-        max_missed=4,
-    )
+def main(config: AppConfig = DEFAULT_CONFIG) -> None:
+    face_tracker = build_tracker(config.face_tracker)
+    hand_tracker = build_tracker(config.hand_tracker)
 
-    show_faces = True
-    show_hands = True
-    use_smoothing = True
+    show_faces = config.display.show_faces
+    show_hands = config.display.show_hands
+    use_smoothing = config.display.use_smoothing
+    det_cfg = config.detector
+    conflict_cfg = config.conflict_filter
+    disp_cfg = config.display
 
     with (
-        CameraStream(camera_index=0, mirror=True) as camera,
-        VisionDetectors(face_confidence=0.7, max_hands=2, hand_padding=20, swap_handedness=True) as detectors,
+        CameraStream(camera_index=config.camera.index, mirror=config.camera.mirror) as camera,
+        VisionDetectors(
+            face_model_path=det_cfg.face_model_path,
+            hand_model_path=det_cfg.hand_model_path,
+            face_confidence=det_cfg.face_confidence,
+            max_hands=det_cfg.max_hands,
+            hand_detection_confidence=det_cfg.hand_detection_confidence,
+            hand_presence_confidence=det_cfg.hand_presence_confidence,
+            hand_tracking_confidence=det_cfg.hand_tracking_confidence,
+            hand_padding=det_cfg.hand_padding,
+            swap_handedness=det_cfg.swap_handedness,
+        ) as detectors,
     ):
         print(
             f"Камерата е активна: {camera.width}x{camera.height}\n"
@@ -109,16 +128,29 @@ def main() -> None:
                 )
 
                 if show_faces:
-                    face_dets = filter_face_hand_conflicts(face_dets, hand_dets)
+                    face_dets = filter_face_hand_conflicts(
+                        face_dets,
+                        hand_dets,
+                        max_suspect_score=conflict_cfg.max_suspect_score,
+                        overlap_threshold=conflict_cfg.overlap_threshold,
+                    )
                     for track in face_tracker.update(face_dets, use_smoothing=use_smoothing):
-                        draw_labeled_box(frame, track, frame_w, frame_h)
+                        draw_labeled_box(frame, track, frame_w, frame_h, disp_cfg.box_color)
 
                 if show_hands:
                     for track in hand_tracker.update(hand_dets, use_smoothing=use_smoothing):
-                        draw_labeled_box(frame, track, frame_w, frame_h)
+                        draw_labeled_box(frame, track, frame_w, frame_h, disp_cfg.box_color)
 
-                draw_hud(frame, camera.fps, show_faces, show_hands, use_smoothing)
-                cv2.imshow("Face & Hand Tracker", frame)
+                draw_hud(
+                    frame,
+                    camera.fps,
+                    show_faces,
+                    show_hands,
+                    use_smoothing,
+                    fg_color=disp_cfg.box_color,
+                    shadow_color=disp_cfg.hud_shadow_color,
+                )
+                cv2.imshow(disp_cfg.window_title, frame)
 
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), ord("Q"), 27):

@@ -1,0 +1,88 @@
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MODELS_DIR = PROJECT_ROOT / "models"
+
+
+@dataclass(frozen=True)
+class CameraConfig:
+    index: int = 0
+    mirror: bool = True
+
+
+@dataclass(frozen=True)
+class DetectorConfig:
+    face_model_path: Path = MODELS_DIR / "blaze_face_short_range.tflite"
+    hand_model_path: Path = MODELS_DIR / "hand_landmarker.task"
+    face_confidence: float = 0.7
+    max_hands: int = 2
+    hand_detection_confidence: float = 0.5
+    hand_presence_confidence: float = 0.5
+    hand_tracking_confidence: float = 0.5
+    hand_padding: int = 20
+    swap_handedness: bool = True
+
+
+@dataclass(frozen=True)
+class TrackerConfig:
+    min_alpha: float = 0.25
+    max_alpha: float = 0.90
+    low_move_ratio: float = 0.02
+    high_move_ratio: float = 0.18
+    iou_threshold: float = 0.3
+    max_distance: float = 150.0
+    min_hits: int = 3
+    max_missed: int = 5
+
+
+@dataclass(frozen=True)
+class ConflictFilterConfig:
+    max_suspect_score: float = 0.85
+    overlap_threshold: float = 0.55
+
+
+@dataclass(frozen=True)
+class DisplayConfig:
+    window_title: str = "Face & Hand Tracker"
+    box_color: tuple[int, int, int] = (0, 255, 0)       # BGR: чисто зелено
+    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)  # BGR: черно
+    show_faces: bool = True
+    show_hands: bool = True
+    use_smoothing: bool = True
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    camera: CameraConfig = field(default_factory=CameraConfig)
+    detector: DetectorConfig = field(default_factory=DetectorConfig)
+    face_tracker: TrackerConfig = field(
+        default_factory=lambda: TrackerConfig(
+            min_alpha=0.20,
+            max_alpha=0.75,
+            low_move_ratio=0.02,
+            high_move_ratio=0.16,
+            iou_threshold=0.3,
+            max_distance=150.0,
+            min_hits=3,
+            max_missed=5,
+        )
+    )
+    hand_tracker: TrackerConfig = field(
+        default_factory=lambda: TrackerConfig(
+            min_alpha=0.25,
+            max_alpha=0.92,
+            low_move_ratio=0.02,
+            high_move_ratio=0.15,
+            iou_threshold=0.2,
+            max_distance=220.0,
+            min_hits=2,
+            max_missed=4,
+        )
+    )
+    conflict_filter: ConflictFilterConfig = field(default_factory=ConflictFilterConfig)
+    display: DisplayConfig = field(default_factory=DisplayConfig)
+
+
+DEFAULT_CONFIG = AppConfig()

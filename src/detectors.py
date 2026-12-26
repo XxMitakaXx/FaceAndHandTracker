@@ -8,10 +8,6 @@ import mediapipe as mp
 from src.tracker import Detection
 
 
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
-FACE_MODEL_PATH = MODELS_DIR / "blaze_face_short_range.tflite"
-HAND_MODEL_PATH = MODELS_DIR / "hand_landmarker.task"
-
 SWAP_HAND = {"Left": "Right", "Right": "Left"}
 
 
@@ -20,10 +16,13 @@ class VisionDetectors:
 
     def __init__(
         self,
-        face_model_path: Path = FACE_MODEL_PATH,
-        hand_model_path: Path = HAND_MODEL_PATH,
+        face_model_path: Path,
+        hand_model_path: Path,
         face_confidence: float = 0.7,
         max_hands: int = 2,
+        hand_detection_confidence: float = 0.5,
+        hand_presence_confidence: float = 0.5,
+        hand_tracking_confidence: float = 0.5,
         hand_padding: int = 20,
         swap_handedness: bool = True,
     ) -> None:
@@ -49,9 +48,9 @@ class VisionDetectors:
             base_options=mp.tasks.BaseOptions(model_asset_path=str(hand_model_path)),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_hands=max_hands,
-            min_hand_detection_confidence=0.5,
-            min_hand_presence_confidence=0.5,
-            min_tracking_confidence=0.5,
+            min_hand_detection_confidence=hand_detection_confidence,
+            min_hand_presence_confidence=hand_presence_confidence,
+            min_tracking_confidence=hand_tracking_confidence,
         )
 
         self._stack = ExitStack()
