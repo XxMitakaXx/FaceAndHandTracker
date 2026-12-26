@@ -1,5 +1,8 @@
+import time
+
 import cv2
 
+from src.air_draw import AirDrawController, draw_brush_cursor, get_draw_point
 from src.camera import CameraStream
 from src.capture import (
     GestureCaptureController,
@@ -118,6 +121,7 @@ def draw_hud(
     hand_count: int,
     max_hands: int,
     saved_count: int,
+    stroke_count: int,
     show_faces: bool,
     show_hands: bool,
     show_skeleton: bool,
@@ -125,17 +129,22 @@ def draw_hud(
     show_pinch_meter: bool,
     auto_capture: bool,
     use_smoothing: bool,
+    air_draw_enabled: bool,
+    draw_mode: str,
+    brush_color: tuple[int, int, int],
     total_fingers: int | None,
     fg_color: tuple[int, int, int],
     shadow_color: tuple[int, int, int],
 ) -> None:
-    """Показва FPS, броячи и клавишните превключватели на три компактни реда."""
+    """Показва FPS, броячи, контролите и индикатора за цвета на четката."""
     line1 = f"FPS: {fps:4.1f}"
     if show_hands:
         line1 += f" | Hands: {hand_count}/{max_hands}"
         if total_fingers is not None:
             line1 += f" | Fingers: {total_fingers}"
     line1 += f" | Photos: {saved_count}"
+    if stroke_count > 0:
+        line1 += f" | Strokes: {stroke_count}"
 
     line2 = (
         f"[f]Face:{'ON' if show_faces else 'OFF'} "
@@ -151,9 +160,23 @@ def draw_hud(
         f"[c]Snap"
     )
 
-    for text, pos in ((line1, (12, 22)), (line2, (12, 44)), (line3, (12, 66))):
-        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.5, shadow_color, 4, cv2.LINE_AA)
-        cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.5, fg_color, 1, cv2.LINE_AA)
+    mode_short = "Point" if draw_mode == "Pointing" else "Pinch"
+    line4 = (
+        f"[d]Draw:{'ON' if air_draw_enabled else 'OFF'}({mode_short}) "
+        f"[m]Mode [z]Undo [x]Clr [b]Col:"
+    )
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.5
+    for text, pos in ((line1, (12, 22)), (line2, (12, 44)), (line3, (12, 66)), (line4, (12, 88))):
+        cv2.putText(frame, text, pos, font, font_scale, shadow_color, 4, cv2.LINE_AA)
+        cv2.putText(frame, text, pos, font, font_scale, fg_color, 1, cv2.LINE_AA)
+
+    (line4_w, line4_h), _ = cv2.getTextSize(line4, font, font_scale, 1)
+    swatch_center = (12 + line4_w + 10, 88 - line4_h // 2)
+    cv2.circle(frame, swatch_center, 7, shadow_color, -1, cv2.LINE_AA)
+    cv2.circle(frame, swatch_center, 5, brush_color, -1, cv2.LINE_AA)
+    cv2.circle(frame, swatch_center, 6, (255, 255, 255), 1, cv2.LINE_AA)
 
 
 def main(config: AppConfig = DEFAULT_CONFIG) -> None:
@@ -165,6 +188,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     disp_cfg = config.display
     gesture_cfg = config.gesture
     capture_cfg = config.capture
+    air_draw_cfg = config.air_draw
 
     gesture_stabilizer = GestureStabilizer(
         window_size=gesture_cfg.stability_window,
@@ -180,6 +204,16 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
         toast_seconds=capture_cfg.toast_seconds,
         file_extension=capture_cfg.file_extension,
     )
+    air_draw = AirDrawController(
+        brush_colors=air_draw_cfg.brush_colors,
+        brush_thickness=air_draw_cfg.brush_thickness,
+        opacity=air_draw_cfg.opacity,
+        grace_seconds=air_draw_cfg.grace_seconds,
+        min_point_distance=air_draw_cfg.min_point_distance,
+        max_jump_distance=air_draw_cfg.max_jump_distance,
+        point_smoothing_alpha=air_draw_cfg.point_smoothing_alpha,
+        default_mode=air_draw_cfg.default_mode,
+    )
 
     show_faces = disp_cfg.show_faces
     show_hands = disp_cfg.show_hands
@@ -187,6 +221,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
     show_gestures = disp_cfg.show_gestures
     show_pinch_meter = disp_cfg.show_pinch_meter
     auto_capture = capture_cfg.auto_capture_enabled
+    air_draw_enabled = air_draw_cfg.enabled
     use_smoothing = disp_cfg.use_smoothing
 
     with (
@@ -207,8 +242,9 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
             f"Камерата е активна: {camera.width}x{camera.height} | До {det_cfg.max_hands} ръце\n"
             f"Auto Capture: задръж [{capture_cfg.trigger_gesture}] за {capture_cfg.hold_seconds:.1f}s "
             f"-> {capture_cfg.output_dir}\n"
-            "Клавиши: [f] лица | [h] ръце | [l] скелет | [g] жестове | [p] Pinch | "
-            "[a] Auto Capture | [c] снимка | [s] EMA | [q] / [Esc] изход"
+            "Air Draw: [d] вкл/изкл | [m] режим (Pointing/Pinch) | [b] цвят | [z] Undo | [x] Clear\n"
+            "Останали: [f] лица | [h] ръце | [l] скелет | [g] жестове | [p] Pinch | "
+            "[a] AutoCap | [c] снимка | [s] EMA | [q] / [Esc] изход"
         )
 
         try:
@@ -218,6 +254,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     print("Неуспешно прочитане на кадър от камерата.")
                     break
 
+                now = time.monotonic()
                 clean_frame = frame.copy() if capture_cfg.save_clean_frame else None
                 frame_h, frame_w = frame.shape[:2]
                 face_dets, hand_dets = detectors.detect(
@@ -226,6 +263,95 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     detect_hands=show_hands,
                 )
 
+                # Проход 1: събираме траковете, жестовете и обновяваме Air Draw (преди наслагването)
+                need_gesture = show_gestures or air_draw_enabled
+                total_fingers: int | None = None
+                active_hand_ids: set[int] = set()
+                hand_count = 0
+                trigger_active = False
+                hand_render_data: list[dict] = []
+
+                if show_hands:
+                    total_fingers = 0 if disp_cfg.show_finger_count else None
+                    hand_tracks = hand_tracker.update(hand_dets, use_smoothing=use_smoothing)
+                    hand_count = len(hand_tracks)
+
+                    for track in hand_tracks:
+                        active_hand_ids.add(track.track_id)
+                        finger_count: int | None = None
+                        gesture_name: str | None = None
+                        pinch_closeness: float | None = None
+                        draw_point = None
+                        is_drawing = False
+
+                        if track.landmarks is not None:
+                            finger_states = None
+                            if disp_cfg.show_finger_count or need_gesture:
+                                finger_states = get_finger_states(
+                                    track.landmarks,
+                                    thumb_extend_ratio=gesture_cfg.thumb_extend_ratio,
+                                    finger_extend_ratio=gesture_cfg.finger_extend_ratio,
+                                )
+
+                            if disp_cfg.show_finger_count and finger_states is not None:
+                                finger_count = sum(finger_states)
+                                total_fingers += finger_count
+
+                            if need_gesture and finger_states is not None:
+                                raw_gesture = classify_gesture(
+                                    track.landmarks,
+                                    finger_states=finger_states,
+                                    thumb_extend_ratio=gesture_cfg.thumb_extend_ratio,
+                                    finger_extend_ratio=gesture_cfg.finger_extend_ratio,
+                                    pinch_distance_ratio=gesture_cfg.pinch_distance_ratio,
+                                    pinch_min_index_reach=gesture_cfg.pinch_min_index_reach,
+                                    thumb_vertical_ratio=gesture_cfg.thumb_vertical_ratio,
+                                    victory_vertical_ratio=gesture_cfg.victory_vertical_ratio,
+                                )
+                                gesture_name = gesture_stabilizer.update(track.track_id, raw_gesture)
+                                if show_gestures and gesture_name == capture_cfg.trigger_gesture:
+                                    trigger_active = True
+
+                            if show_pinch_meter:
+                                pinch_metrics = get_pinch_metrics(
+                                    track.landmarks,
+                                    pinch_distance_ratio=gesture_cfg.pinch_distance_ratio,
+                                    pinch_max_ratio=gesture_cfg.pinch_max_ratio,
+                                )
+                                if pinch_metrics is not None:
+                                    pinch_closeness = pinch_metrics[1]
+
+                            if air_draw_enabled:
+                                draw_point = get_draw_point(track.landmarks, air_draw.mode)
+                                is_drawing = air_draw.update_hand(
+                                    track.track_id,
+                                    draw_point,
+                                    active=(gesture_name == air_draw.mode),
+                                    now=now,
+                                )
+
+                        hand_render_data.append(
+                            {
+                                "track": track,
+                                "finger_count": finger_count,
+                                "gesture_name": gesture_name,
+                                "pinch_closeness": pinch_closeness,
+                                "draw_point": draw_point,
+                                "is_drawing": is_drawing,
+                            }
+                        )
+
+                gesture_stabilizer.prune(active_hand_ids if need_gesture else set())
+                air_draw.finalize_stale(
+                    active_hand_ids if (show_hands and air_draw_enabled) else set(),
+                    now=now,
+                )
+
+                # Наслагваме рисунката под рамките, скелета и текстовете за по-добра четимост
+                if air_draw.has_content:
+                    air_draw.composite(frame)
+
+                # Проход 2: лица, скелети, Pinch метър, етикети и курсор за четката
                 if show_faces:
                     face_dets = filter_face_hand_conflicts(
                         face_dets,
@@ -244,134 +370,103 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                             text_color=disp_cfg.label_text_color,
                         )
 
-                total_fingers: int | None = None
-                active_hand_ids: set[int] = set()
-                hand_count = 0
-                trigger_active = False
+                for item in hand_render_data:
+                    track = item["track"]
+                    hand_color = get_hand_color(track.label, disp_cfg)
+                    gesture_name = item["gesture_name"]
+                    pinch_closeness = item["pinch_closeness"]
 
-                if show_hands:
-                    total_fingers = 0 if disp_cfg.show_finger_count else None
-                    hand_tracks = hand_tracker.update(hand_dets, use_smoothing=use_smoothing)
-                    hand_count = len(hand_tracks)
-
-                    for track in hand_tracks:
-                        active_hand_ids.add(track.track_id)
-                        hand_color = get_hand_color(track.label, disp_cfg)
-                        finger_count: int | None = None
-                        gesture_name: str | None = None
-                        pinch_closeness: float | None = None
-
-                        if track.landmarks is not None:
-                            finger_states = None
-                            if disp_cfg.show_finger_count or show_gestures:
-                                finger_states = get_finger_states(
-                                    track.landmarks,
-                                    thumb_extend_ratio=gesture_cfg.thumb_extend_ratio,
-                                    finger_extend_ratio=gesture_cfg.finger_extend_ratio,
-                                )
-
-                            if disp_cfg.show_finger_count and finger_states is not None:
-                                finger_count = sum(finger_states)
-                                total_fingers += finger_count
-
-                            if show_gestures and finger_states is not None:
-                                raw_gesture = classify_gesture(
-                                    track.landmarks,
-                                    finger_states=finger_states,
-                                    thumb_extend_ratio=gesture_cfg.thumb_extend_ratio,
-                                    finger_extend_ratio=gesture_cfg.finger_extend_ratio,
-                                    pinch_distance_ratio=gesture_cfg.pinch_distance_ratio,
-                                    pinch_min_index_reach=gesture_cfg.pinch_min_index_reach,
-                                    thumb_vertical_ratio=gesture_cfg.thumb_vertical_ratio,
-                                    victory_vertical_ratio=gesture_cfg.victory_vertical_ratio,
-                                )
-                                gesture_name = gesture_stabilizer.update(track.track_id, raw_gesture)
-                                if gesture_name == capture_cfg.trigger_gesture:
-                                    trigger_active = True
-
-                            if show_pinch_meter:
-                                pinch_metrics = get_pinch_metrics(
-                                    track.landmarks,
-                                    pinch_distance_ratio=gesture_cfg.pinch_distance_ratio,
-                                    pinch_max_ratio=gesture_cfg.pinch_max_ratio,
-                                )
-                                if pinch_metrics is not None:
-                                    pinch_closeness = pinch_metrics[1]
-
-                            is_pinched = (
-                                gesture_name == "Pinch"
-                                if show_gestures
-                                else (pinch_closeness is not None and pinch_closeness >= 1.0)
-                            )
-                            is_pinch_muted = show_gestures and gesture_name == "Fist"
-
-                            if show_skeleton:
-                                draw_hand_skeleton(
-                                    frame,
-                                    track.landmarks,
-                                    line_color=hand_color,
-                                    joint_color=disp_cfg.joint_color,
-                                    tip_color=disp_cfg.tip_color,
-                                    connection_thickness=disp_cfg.connection_thickness,
-                                    joint_radius=disp_cfg.joint_radius,
-                                    tip_radius=disp_cfg.tip_radius,
-                                )
-
-                            if show_pinch_meter and pinch_closeness is not None:
-                                if (
-                                    not is_pinched
-                                    and not is_pinch_muted
-                                    and pinch_closeness >= gesture_cfg.pinch_line_threshold
-                                ):
-                                    draw_pinch_approach_line(frame, track.landmarks, color=hand_color)
-
-                                meter_color = (
-                                    disp_cfg.pinch_color
-                                    if is_pinched
-                                    else (disp_cfg.muted_color if is_pinch_muted else hand_color)
-                                )
-                                draw_pinch_meter(
-                                    frame,
-                                    track.bbox,
-                                    pinch_closeness,
-                                    frame_w,
-                                    frame_h,
-                                    fill_color=meter_color,
-                                    border_color=meter_color,
-                                    shadow_color=disp_cfg.hud_shadow_color,
-                                )
-
-                            if is_pinched:
-                                draw_pinch_indicator(frame, track.landmarks, color=disp_cfg.pinch_color)
-                        else:
-                            is_pinched = False
-
-                        box_color = disp_cfg.pinch_color if is_pinched else hand_color
-                        box_thickness = 3 if is_pinched else 2
-                        draw_labeled_box(
-                            frame,
-                            track,
-                            frame_w,
-                            frame_h,
-                            box_color=box_color,
-                            pill_color=hand_color,
-                            text_color=disp_cfg.label_text_color,
-                            thickness=box_thickness,
-                            finger_count=finger_count,
-                            gesture=gesture_name,
+                    if track.landmarks is not None:
+                        is_pinched = (
+                            gesture_name == "Pinch"
+                            if show_gestures
+                            else (pinch_closeness is not None and pinch_closeness >= 1.0)
                         )
+                        is_pinch_muted = show_gestures and gesture_name == "Fist"
 
-                gesture_stabilizer.prune(active_hand_ids if show_gestures else set())
+                        if show_skeleton:
+                            draw_hand_skeleton(
+                                frame,
+                                track.landmarks,
+                                line_color=hand_color,
+                                joint_color=disp_cfg.joint_color,
+                                tip_color=disp_cfg.tip_color,
+                                connection_thickness=disp_cfg.connection_thickness,
+                                joint_radius=disp_cfg.joint_radius,
+                                tip_radius=disp_cfg.tip_radius,
+                            )
+
+                        if show_pinch_meter and pinch_closeness is not None:
+                            if (
+                                not is_pinched
+                                and not is_pinch_muted
+                                and pinch_closeness >= gesture_cfg.pinch_line_threshold
+                            ):
+                                draw_pinch_approach_line(frame, track.landmarks, color=hand_color)
+
+                            meter_color = (
+                                disp_cfg.pinch_color
+                                if is_pinched
+                                else (disp_cfg.muted_color if is_pinch_muted else hand_color)
+                            )
+                            draw_pinch_meter(
+                                frame,
+                                track.bbox,
+                                pinch_closeness,
+                                frame_w,
+                                frame_h,
+                                fill_color=meter_color,
+                                border_color=meter_color,
+                                shadow_color=disp_cfg.hud_shadow_color,
+                            )
+
+                        if is_pinched:
+                            draw_pinch_indicator(frame, track.landmarks, color=disp_cfg.pinch_color)
+                    else:
+                        is_pinched = False
+
+                    box_color = disp_cfg.pinch_color if is_pinched else hand_color
+                    box_thickness = 3 if is_pinched else 2
+                    draw_labeled_box(
+                        frame,
+                        track,
+                        frame_w,
+                        frame_h,
+                        box_color=box_color,
+                        pill_color=hand_color,
+                        text_color=disp_cfg.label_text_color,
+                        thickness=box_thickness,
+                        finger_count=item["finger_count"],
+                        gesture=gesture_name if show_gestures else None,
+                    )
+
+                    if air_draw_enabled and item["draw_point"] is not None:
+                        draw_brush_cursor(
+                            frame,
+                            item["draw_point"],
+                            color=air_draw.current_color,
+                            thickness=air_draw.brush_thickness,
+                            is_drawing=item["is_drawing"],
+                        )
 
                 capture_state = capture.update(
                     trigger_active=show_hands and show_gestures and trigger_active,
                     enabled=auto_capture,
+                    now=now,
                 )
 
                 annotated_snapshot = None if capture_cfg.save_clean_frame else frame.copy()
+
+                def build_capture_frame():
+                    if clean_frame is not None:
+                        out = clean_frame.copy()
+                        if air_draw_cfg.include_in_capture and air_draw.has_content:
+                            air_draw.composite(out)
+                        return out
+                    return annotated_snapshot if annotated_snapshot is not None else frame
+
                 if capture_state.should_capture:
-                    target_frame = clean_frame if clean_frame is not None else annotated_snapshot
-                    capture.save_frame(target_frame)
+                    capture.save_frame(build_capture_frame(), now=now)
 
                 draw_hud(
                     frame,
@@ -379,6 +474,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     hand_count,
                     det_cfg.max_hands,
                     capture.saved_count,
+                    air_draw.stroke_count,
                     show_faces,
                     show_hands,
                     show_skeleton,
@@ -386,6 +482,9 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     show_pinch_meter,
                     auto_capture,
                     use_smoothing,
+                    air_draw_enabled,
+                    air_draw.mode,
+                    air_draw.current_color,
                     total_fingers=total_fingers,
                     fg_color=disp_cfg.box_color,
                     shadow_color=disp_cfg.hud_shadow_color,
@@ -401,7 +500,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                         shadow_color=disp_cfg.hud_shadow_color,
                     )
 
-                toast = capture.toast_info()
+                toast = capture.toast_info(now=now)
                 if toast is not None:
                     draw_capture_toast(
                         frame,
@@ -410,7 +509,7 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                         is_error=toast[1],
                     )
 
-                draw_capture_flash(frame, capture.flash_alpha())
+                draw_capture_flash(frame, capture.flash_alpha(now=now))
 
                 cv2.imshow(disp_cfg.window_title, frame)
 
@@ -421,6 +520,8 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                     show_faces = not show_faces
                 elif key in (ord("h"), ord("H")):
                     show_hands = not show_hands
+                    if not show_hands:
+                        air_draw.end_all_strokes()
                 elif key in (ord("l"), ord("L")):
                     show_skeleton = not show_skeleton
                 elif key in (ord("g"), ord("G")):
@@ -430,8 +531,19 @@ def main(config: AppConfig = DEFAULT_CONFIG) -> None:
                 elif key in (ord("a"), ord("A")):
                     auto_capture = not auto_capture
                 elif key in (ord("c"), ord("C")):
-                    target_frame = clean_frame if clean_frame is not None else annotated_snapshot
-                    capture.save_frame(target_frame)
+                    capture.save_frame(build_capture_frame(), now=now)
+                elif key in (ord("d"), ord("D")):
+                    air_draw_enabled = not air_draw_enabled
+                    if not air_draw_enabled:
+                        air_draw.end_all_strokes()
+                elif key in (ord("m"), ord("M")):
+                    air_draw.toggle_mode()
+                elif key in (ord("b"), ord("B")):
+                    air_draw.cycle_color()
+                elif key in (ord("z"), ord("Z")):
+                    air_draw.undo()
+                elif key in (ord("x"), ord("X")):
+                    air_draw.clear()
                 elif key in (ord("s"), ord("S")):
                     use_smoothing = not use_smoothing
         finally:

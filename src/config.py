@@ -73,21 +73,43 @@ class CaptureConfig:
 
 
 @dataclass(frozen=True)
+class AirDrawConfig:
+    enabled: bool = False
+    default_mode: str = "Pointing"  # "Pointing" или "Pinch"
+    brush_thickness: int = 5
+    opacity: float = 0.92
+    grace_seconds: float = 0.15
+    min_point_distance: float = 3.0
+    max_jump_distance: float = 120.0
+    point_smoothing_alpha: float = 0.55
+    include_in_capture: bool = True
+    brush_colors: tuple[tuple[int, int, int], ...] = (
+        (255, 210, 0),    # BGR: циан
+        (0, 128, 255),    # BGR: оранжево
+        (255, 0, 255),    # BGR: магента
+        (0, 255, 0),      # BGR: зелено
+        (0, 255, 255),    # BGR: жълто
+        (0, 0, 255),      # BGR: червено
+        (255, 255, 255),  # BGR: бяло
+    )
+
+
+@dataclass(frozen=True)
 class DisplayConfig:
     window_title: str = "Face & Hand Tracker"
-    box_color: tuple[int, int, int] = (0, 255, 0)            # BGR: зелено (лица / резервен цвят)
-    left_hand_color: tuple[int, int, int] = (255, 210, 0)    # BGR: циан (лява ръка)
-    right_hand_color: tuple[int, int, int] = (0, 128, 255)   # BGR: оранжево (дясна ръка)
-    joint_color: tuple[int, int, int] = (255, 255, 255)      # BGR: бели стави
-    tip_color: tuple[int, int, int] = (0, 255, 255)          # BGR: жълти върхове
-    pinch_color: tuple[int, int, int] = (255, 0, 255)        # BGR: магента при Pinch
+    box_color: tuple[int, int, int] = (0, 255, 0)               # BGR: зелено (лица / резервен цвят)
+    left_hand_color: tuple[int, int, int] = (255, 210, 0)       # BGR: циан (лява ръка)
+    right_hand_color: tuple[int, int, int] = (0, 128, 255)      # BGR: оранжево (дясна ръка)
+    joint_color: tuple[int, int, int] = (255, 255, 255)         # BGR: бели стави
+    tip_color: tuple[int, int, int] = (0, 255, 255)             # BGR: жълти върхове
+    pinch_color: tuple[int, int, int] = (255, 0, 255)           # BGR: магента при Pinch
     capture_accent_color: tuple[int, int, int] = (180, 255, 0)  # BGR: ментово зелено (Auto Capture)
-    muted_color: tuple[int, int, int] = (110, 110, 110)      # BGR: сиво (притъмнен метър при Fist)
-    label_text_color: tuple[int, int, int] = (0, 0, 0)       # BGR: черен текст върху цветен етикет
+    muted_color: tuple[int, int, int] = (110, 110, 110)         # BGR: сиво (притъмнен метър при Fist)
+    label_text_color: tuple[int, int, int] = (0, 0, 0)          # BGR: черен текст върху цветен етикет
     joint_radius: int = 3
     tip_radius: int = 5
     connection_thickness: int = 2
-    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)       # BGR: черно
+    hud_shadow_color: tuple[int, int, int] = (0, 0, 0)          # BGR: черно
     show_faces: bool = True
     show_hands: bool = True
     show_skeleton: bool = True
@@ -128,6 +150,7 @@ class AppConfig:
     conflict_filter: ConflictFilterConfig = field(default_factory=ConflictFilterConfig)
     gesture: GestureConfig = field(default_factory=GestureConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    air_draw: AirDrawConfig = field(default_factory=AirDrawConfig)
     display: DisplayConfig = field(default_factory=DisplayConfig)
 
 
