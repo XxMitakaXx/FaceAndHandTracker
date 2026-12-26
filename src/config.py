@@ -47,6 +47,11 @@ class ConflictFilterConfig:
 class GestureConfig:
     thumb_extend_ratio: float = 1.12
     finger_extend_ratio: float = 1.12
+    pinch_distance_ratio: float = 0.35
+    pinch_min_index_reach: float = 0.55
+    thumb_vertical_ratio: float = 0.8
+    stability_window: int = 5
+    stability_min_votes: int = 3
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,7 @@ class DisplayConfig:
     skeleton_line_color: tuple[int, int, int] = (0, 255, 0)  # BGR: зелени връзки
     joint_color: tuple[int, int, int] = (255, 255, 255)      # BGR: бели стави
     tip_color: tuple[int, int, int] = (0, 255, 255)          # BGR: жълти върхове
+    pinch_color: tuple[int, int, int] = (255, 0, 255)        # BGR: магента при Pinch
     joint_radius: int = 3
     tip_radius: int = 5
     connection_thickness: int = 2
@@ -64,6 +70,7 @@ class DisplayConfig:
     show_hands: bool = True
     show_skeleton: bool = True
     show_finger_count: bool = True
+    show_gestures: bool = True
     use_smoothing: bool = True
 
 

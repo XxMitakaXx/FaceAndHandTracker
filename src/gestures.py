@@ -1,13 +1,19 @@
+from collections import Counter, deque
 import math
 
 import cv2
 
 
 Point2D = tuple[float, float]
+FingerStates = tuple[bool, bool, bool, bool, bool]  # (thumb, index, middle, ring, pinky)
 
 WRIST_INDEX = 0
+THUMB_MCP_INDEX = 2
 THUMB_IP_INDEX = 3
 THUMB_TIP_INDEX = 4
+INDEX_MCP_INDEX = 5
+INDEX_TIP_INDEX = 8
+MIDDLE_MCP_INDEX = 9
 PINKY_MCP_INDEX = 17
 
 FINGERTIP_INDICES: tuple[int, ...] = (4, 8, 12, 16, 20)
@@ -34,35 +40,120 @@ def _distance(a: Point2D, b: Point2D) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def get_finger_states(
+    landmarks: list[Point2D],
+    thumb_extend_ratio: float = 1.12,
+    finger_extend_ratio: float = 1.12,
+) -> FingerStates:
+    """Връща кои пръсти са вдигнати: (thumb, index, middle, ring, pinky)."""
+    if len(landmarks) < 21:
+        return (False, False, False, False, False)
+
+    wrist = landmarks[WRIST_INDEX]
+    pinky_mcp = landmarks[PINKY_MCP_INDEX]
+    states: list[bool] = []
+
+    # 1. Палец (спрямо основата на кутрето)
+    thumb_ip_dist = _distance(landmarks[THUMB_IP_INDEX], pinky_mcp)
+    thumb_extended = False
+    if thumb_ip_dist > 1e-6:
+        thumb_tip_dist = _distance(landmarks[THUMB_TIP_INDEX], pinky_mcp)
+        thumb_extended = thumb_tip_dist > thumb_ip_dist * thumb_extend_ratio
+    states.append(thumb_extended)
+
+    # 2. Останалите 4 пръста (спрямо китката)
+    for tip_idx, pip_idx in FINGER_TIP_PIP_PAIRS:
+        pip_dist = _distance(landmarks[pip_idx], wrist)
+        extended = False
+        if pip_dist > 1e-6:
+            tip_dist = _distance(landmarks[tip_idx], wrist)
+            extended = tip_dist > pip_dist * finger_extend_ratio
+        states.append(extended)
+
+    return (states[0], states[1], states[2], states[3], states[4])
+
+
 def count_extended_fingers(
     landmarks: list[Point2D],
     thumb_extend_ratio: float = 1.12,
     finger_extend_ratio: float = 1.12,
 ) -> int:
     """Брои вдигнатите пръсти (0..5) от 21 ключови точки, независимо от ориентацията."""
+    return sum(get_finger_states(landmarks, thumb_extend_ratio, finger_extend_ratio))
+
+
+def classify_gesture(
+    landmarks: list[Point2D],
+    finger_states: FingerStates | None = None,
+    thumb_extend_ratio: float = 1.12,
+    finger_extend_ratio: float = 1.12,
+    pinch_distance_ratio: float = 0.35,
+    pinch_min_index_reach: float = 0.55,
+    thumb_vertical_ratio: float = 0.8,
+) -> str | None:
+    """Разпознава основен жест от 21 точки. Връща име на жеста или None."""
     if len(landmarks) < 21:
-        return 0
+        return None
 
-    wrist = landmarks[WRIST_INDEX]
-    pinky_mcp = landmarks[PINKY_MCP_INDEX]
-    count = 0
+    if finger_states is None:
+        finger_states = get_finger_states(landmarks, thumb_extend_ratio, finger_extend_ratio)
 
-    # 1. Палец (спрямо основата на кутрето)
-    thumb_ip_dist = _distance(landmarks[THUMB_IP_INDEX], pinky_mcp)
-    if thumb_ip_dist > 1e-6:
-        thumb_tip_dist = _distance(landmarks[THUMB_TIP_INDEX], pinky_mcp)
-        if thumb_tip_dist > thumb_ip_dist * thumb_extend_ratio:
-            count += 1
+    thumb, index, middle, ring, pinky = finger_states
+    palm_size = _distance(landmarks[WRIST_INDEX], landmarks[MIDDLE_MCP_INDEX])
+    if palm_size <= 1e-6:
+        return None
 
-    # 2. Останалите 4 пръста (спрямо китката)
-    for tip_idx, pip_idx in FINGER_TIP_PIP_PAIRS:
-        pip_dist = _distance(landmarks[pip_idx], wrist)
-        if pip_dist > 1e-6:
-            tip_dist = _distance(landmarks[tip_idx], wrist)
-            if tip_dist > pip_dist * finger_extend_ratio:
-                count += 1
+    # 1. Щипване (Pinch): допрени върхове на палец и показалец, без да се бърка със свит юмрук
+    pinch_dist = _distance(landmarks[THUMB_TIP_INDEX], landmarks[INDEX_TIP_INDEX])
+    index_reach = _distance(landmarks[INDEX_TIP_INDEX], landmarks[INDEX_MCP_INDEX])
+    if (pinch_dist / palm_size) < pinch_distance_ratio:
+        if any((middle, ring, pinky)) or (index_reach / palm_size) > pinch_min_index_reach:
+            return "Pinch"
 
-    return count
+    # 2. Жестове по комбинация от вдигнати пръсти
+    if all(finger_states):
+        return "Open Palm"
+    if not any(finger_states):
+        return "Fist"
+    if thumb and not any((index, middle, ring, pinky)):
+        thumb_tip = landmarks[THUMB_TIP_INDEX]
+        thumb_mcp = landmarks[THUMB_MCP_INDEX]
+        dx = abs(thumb_tip[0] - thumb_mcp[0])
+        dy = thumb_tip[1] - thumb_mcp[1]
+        if abs(dy) > dx * thumb_vertical_ratio:
+            return "Thumbs Up" if dy < 0 else "Thumbs Down"
+        return None
+    if index and middle and not any((thumb, ring, pinky)):
+        return "Victory"
+    if index and not any((thumb, middle, ring, pinky)):
+        return "Pointing"
+
+    return None
+
+
+class GestureStabilizer:
+    """Изглажда разпознатия жест чрез мажоритарно гласуване в последните N кадъра."""
+
+    def __init__(self, window_size: int = 5, min_votes: int = 3) -> None:
+        self.window_size = max(1, window_size)
+        self.min_votes = max(1, min(min_votes, self.window_size))
+        self._history: dict[int, deque[str | None]] = {}
+        self._current: dict[int, str | None] = {}
+
+    def update(self, track_id: int, gesture: str | None) -> str | None:
+        history = self._history.setdefault(track_id, deque(maxlen=self.window_size))
+        history.append(gesture)
+
+        best_gesture, votes = Counter(history).most_common(1)[0]
+        if votes >= self.min_votes:
+            self._current[track_id] = best_gesture
+        return self._current.get(track_id)
+
+    def prune(self, active_ids: set[int]) -> None:
+        stale_ids = [tid for tid in self._history if tid not in active_ids]
+        for tid in stale_ids:
+            del self._history[tid]
+            self._current.pop(tid, None)
 
 
 def draw_hand_skeleton(
@@ -96,3 +187,22 @@ def draw_hand_skeleton(
             cv2.circle(frame, pt, tip_radius, tip_color, -1, cv2.LINE_AA)
         else:
             cv2.circle(frame, pt, joint_radius, joint_color, -1, cv2.LINE_AA)
+
+
+def draw_pinch_indicator(
+    frame,
+    landmarks: list[Point2D],
+    color: tuple[int, int, int],
+    thickness: int = 3,
+    radius: int = 7,
+) -> None:
+    """Откроява линията и средната точка между палеца и показалеца при Pinch."""
+    if len(landmarks) < 21:
+        return
+
+    thumb_pt = (int(round(landmarks[THUMB_TIP_INDEX][0])), int(round(landmarks[THUMB_TIP_INDEX][1])))
+    index_pt = (int(round(landmarks[INDEX_TIP_INDEX][0])), int(round(landmarks[INDEX_TIP_INDEX][1])))
+    mid_pt = ((thumb_pt[0] + index_pt[0]) // 2, (thumb_pt[1] + index_pt[1]) // 2)
+
+    cv2.line(frame, thumb_pt, index_pt, color, thickness, cv2.LINE_AA)
+    cv2.circle(frame, mid_pt, radius, color, -1, cv2.LINE_AA)
